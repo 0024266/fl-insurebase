@@ -12,7 +12,8 @@ import {
   Trash2,
   LayoutGrid,
   Table as TableIcon,
-  Map as MapIcon
+  Map as MapIcon,
+  AlertCircle
 } from 'lucide-react';
 import { FloridaZipRecord } from '../types/permits';
 import { resolveRatings } from '../data/flRatingData';
@@ -24,14 +25,20 @@ import { useLanguage } from '../context/LanguageContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { getShareableUrl } from '../utils/urlState';
 import { FloridaCountyMap } from './FloridaCountyMap';
+import { LastUpdatedBadge } from './LastUpdatedBadge';
 
 interface PermitListProps {
   records: FloridaZipRecord[];
   allFilteredCount: number;
+  totalCount?: number;
   selectedId: string;
   onSelect: (id: string) => void;
   searchQuery: string;
   isAdmin: boolean;
+  isLoading?: boolean;
+  loadError?: string | null;
+  onRetry?: () => void;
+  onResetFilters?: () => void;
   onEdit: (record: FloridaZipRecord) => void;
   onDuplicate?: (record: FloridaZipRecord) => void;
   onDelete: (id: string) => void;
@@ -48,10 +55,15 @@ interface PermitListProps {
 export function PermitList({
   records,
   allFilteredCount,
+  totalCount,
   selectedId,
   onSelect,
   searchQuery,
   isAdmin,
+  isLoading = false,
+  loadError = null,
+  onRetry,
+  onResetFilters,
   onEdit,
   onDuplicate,
   onDelete,
@@ -86,16 +98,83 @@ export function PermitList({
   const startIdx = allFilteredCount === 0 ? 0 : (currentPage - 1) * pageSize + 1;
   const endIdx = Math.min(currentPage * pageSize, allFilteredCount);
 
+  if (isLoading && allFilteredCount === 0) {
+    return (
+      <div
+        className="bg-white border border-slate-200/90 rounded-xl p-10 text-center text-slate-600 shadow-2xs flex flex-col items-center justify-center gap-3"
+        role="status"
+        aria-live="polite"
+      >
+        <div className="w-7 h-7 rounded-full border-2 border-slate-200 border-t-sky-600 animate-spin" />
+        <p className="text-sm font-semibold text-slate-800">
+          {isSpanish ? 'Cargando registros de propiedad de Florida...' : 'Loading Florida property records...'}
+        </p>
+      </div>
+    );
+  }
+
+  if (loadError && allFilteredCount === 0) {
+    return (
+      <div className="bg-white border border-rose-200 rounded-xl p-10 text-center text-slate-600 shadow-2xs">
+        <AlertCircle className="w-10 h-10 text-rose-500 mx-auto mb-3" />
+        <p className="text-sm font-bold text-slate-900">
+          {isSpanish ? 'No se pudieron cargar los registros de propiedad' : 'Unable to Load Florida Property Records'}
+        </p>
+        <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">{loadError}</p>
+        {onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="mt-4 px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+          >
+            {isSpanish ? 'Reintentar' : 'Retry'}
+          </button>
+        )}
+      </div>
+    );
+  }
+
   if (allFilteredCount === 0) {
+    const isEmptyDatabase = totalCount === 0;
     return (
       <div className="bg-white border border-slate-200/90 rounded-xl p-10 text-center text-slate-600 shadow-2xs">
         <MapPin className="w-10 h-10 text-slate-400 mx-auto mb-3" />
         <p className="text-sm font-bold text-slate-900">
-          {isSpanish ? 'No se encontraron registros de Florida' : 'No Florida ZIP / Permit Records Found'}
+          {isEmptyDatabase
+            ? isSpanish
+              ? 'No hay registros de propiedad de Florida todavía'
+              : 'No Florida Property Records in Directory Yet'
+            : isSpanish
+            ? 'No se encontraron registros de Florida'
+            : 'No Matching Florida ZIP / Permit Records Found'}
         </p>
         <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-          {isSpanish ? 'Intente ajustar sus criterios de búsqueda.' : 'Try adjusting your search criteria.'}
+          {isEmptyDatabase
+            ? isSpanish
+              ? 'El directorio actualmente no contiene jurisdicciones. Puede recargar para verificar actualizaciones.'
+              : 'The Florida property directory currently has no records. Refresh to check again.'
+            : isSpanish
+            ? 'Intente ajustar sus criterios de búsqueda o limpiar los filtros.'
+            : 'Try adjusting your search criteria or clearing active filters.'}
         </p>
+        {isEmptyDatabase && onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="mt-4 px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+          >
+            {isSpanish ? 'Actualizar' : 'Refresh'}
+          </button>
+        )}
+        {!isEmptyDatabase && onResetFilters && (
+          <button
+            type="button"
+            onClick={onResetFilters}
+            className="mt-4 px-4 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-semibold cursor-pointer transition-colors"
+          >
+            {isSpanish ? 'Limpiar Filtros' : 'Clear Filters'}
+          </button>
+        )}
       </div>
     );
   }
@@ -275,56 +354,66 @@ export function PermitList({
                   </div>
                 </div>
 
-                {/* Bottom Buttons */}
-                <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    onClick={() => onSelect(id)}
-                    className="py-1 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 text-slate-800 text-xs flex items-center gap-1 font-semibold cursor-pointer transition-colors"
-                  >
-                    <Eye className="w-3.5 h-3.5 text-slate-600" />
-                    <span>View Details</span>
-                  </button>
-
-                  <div className="flex items-center gap-1">
+                {/* Bottom Buttons & Metadata */}
+                <div className="pt-2.5 border-t border-slate-100 flex flex-col gap-2" onClick={(e) => e.stopPropagation()}>
+                  <div className="flex items-center justify-between">
                     <button
                       type="button"
-                      onClick={(e) => handleShareRecord(e, record)}
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer transition-colors"
-                      title="Copy share link"
+                      onClick={() => onSelect(id)}
+                      className="py-1 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 text-slate-800 text-xs flex items-center gap-1 font-semibold cursor-pointer transition-colors"
                     >
-                      <Share2 className="w-3.5 h-3.5" />
+                      <Eye className="w-3.5 h-3.5 text-slate-600" />
+                      <span>View Details</span>
                     </button>
-                    {isAdmin && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => onEdit(record)}
-                          className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-50 cursor-pointer transition-colors"
-                          title="Edit Record"
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                        </button>
-                        {onDuplicate && (
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={(e) => handleShareRecord(e, record)}
+                        className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer transition-colors"
+                        title="Copy share link"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                      </button>
+                      {isAdmin && (
+                        <>
                           <button
                             type="button"
-                            onClick={() => onDuplicate(record)}
-                            className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer transition-colors"
-                            title="Duplicate & Edit Record"
+                            onClick={() => onEdit(record)}
+                            className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-50 cursor-pointer transition-colors"
+                            title="Edit Record"
                           >
-                            <Copy className="w-3.5 h-3.5" />
+                            <Edit2 className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onDelete(id)}
-                          className="p-1.5 rounded-lg text-rose-700 hover:bg-rose-50 cursor-pointer transition-colors"
-                          title="Delete Record"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </>
-                    )}
+                          {onDuplicate && (
+                            <button
+                              type="button"
+                              onClick={() => onDuplicate(record)}
+                              className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer transition-colors"
+                              title="Duplicate & Edit Record"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onDelete(id)}
+                            className="p-1.5 rounded-lg text-rose-700 hover:bg-rose-50 cursor-pointer transition-colors"
+                            title="Delete Record"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <LastUpdatedBadge
+                      timestamp={record.LastUpdated}
+                      updatedBy={record.LastUpdatedBy}
+                      fallbackDate="2026-03-20"
+                    />
                   </div>
                 </div>
               </div>
@@ -341,13 +430,13 @@ export function PermitList({
               </caption>
               <thead>
                 <tr className="bg-slate-50/90 select-none border-b border-slate-200/90 text-slate-600 text-xs uppercase tracking-wider font-semibold">
-                  <th scope="col" className={`${compactView ? 'px-3.5 py-2.5' : 'px-4 py-3'} w-[42%]`}>
+                  <th scope="col" className={`${compactView ? 'px-3.5 py-2.5' : 'px-4 py-3'} w-[40%]`}>
                     {isSpanish ? 'Jurisdicción y Terreno' : 'Jurisdiction & Location'}
                   </th>
-                  <th scope="col" className={`${compactView ? 'px-3 py-2.5' : 'px-3.5 py-3'} w-[42%]`}>
+                  <th scope="col" className={`${compactView ? 'px-3 py-2.5' : 'px-3.5 py-3'} w-[38%]`}>
                     {isSpanish ? 'Tasador y Portales de Permisos' : 'Appraiser & Permit Portals'}
                   </th>
-                  <th scope="col" className={`${compactView ? 'px-3 py-2.5' : 'px-3.5 py-3'} w-[16%]`}>
+                  <th scope="col" className={`${compactView ? 'px-3 py-2.5' : 'px-3.5 py-3'} w-[22%]`}>
                     {isSpanish ? 'Acciones' : 'Actions'}
                   </th>
                 </tr>
@@ -448,75 +537,86 @@ export function PermitList({
                         </div>
                       </td>
 
-                      {/* Column 3: Quick Actions */}
+                      {/* Column 3: Quick Actions + Bottom-Right Metadata */}
                       <td className={`${compactView ? 'px-3 py-2.5' : 'px-3.5 py-3.5'} align-top`}>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={() => onSelect(id)}
-                            className="text-sky-700 hover:text-sky-900 hover:underline font-semibold text-xs cursor-pointer inline-flex items-center gap-1"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>View Details</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleShareRecord(e, record);
-                            }}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer transition-colors"
-                            title="Share"
-                          >
-                            <Share2 className="w-3.5 h-3.5" />
-                          </button>
-                          {isAdmin && (
-                            <>
-                              {onEdit && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onEdit(record);
-                                  }}
-                                  className="text-amber-700 hover:underline text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
-                                  title="Edit Jurisdiction"
-                                >
-                                  <Edit2 className="w-3 h-3" />
-                                  <span>Edit</span>
-                                </button>
-                              )}
-                              {onDuplicate && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onDuplicate(record);
-                                  }}
-                                  className="text-emerald-700 hover:underline text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
-                                  title="Duplicate & Edit Jurisdiction"
-                                >
-                                  <Copy className="w-3 h-3" />
-                                  <span>Duplicate</span>
-                                </button>
-                              )}
-                              {onDelete && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (window.confirm(`Are you sure you want to delete jurisdiction record ${record.City || record.zip}?`)) {
-                                      onDelete(id);
-                                    }
-                                  }}
-                                  className="text-rose-600 hover:underline text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
-                                  title="Delete Record"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
-                              )}
-                            </>
-                          )}
+                        <div className="flex flex-col justify-between gap-2 min-h-[54px]">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => onSelect(id)}
+                              className="text-sky-700 hover:text-sky-900 hover:underline font-semibold text-xs cursor-pointer inline-flex items-center gap-1"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>View Details</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleShareRecord(e, record);
+                              }}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer transition-colors"
+                              title="Share"
+                            >
+                              <Share2 className="w-3.5 h-3.5" />
+                            </button>
+                            {isAdmin && (
+                              <>
+                                {onEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onEdit(record);
+                                    }}
+                                    className="text-amber-700 hover:underline text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
+                                    title="Edit Jurisdiction"
+                                  >
+                                    <Edit2 className="w-3 h-3" />
+                                    <span>Edit</span>
+                                  </button>
+                                )}
+                                {onDuplicate && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onDuplicate(record);
+                                    }}
+                                    className="text-emerald-700 hover:underline text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
+                                    title="Duplicate & Edit Jurisdiction"
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                    <span>Duplicate</span>
+                                  </button>
+                                )}
+                                {onDelete && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (window.confirm(`Are you sure you want to delete jurisdiction record ${record.City || record.zip}?`)) {
+                                        onDelete(id);
+                                      }
+                                    }}
+                                    className="text-rose-600 hover:underline text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
+                                    title="Delete Record"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+
+                          <div className="flex justify-end mt-auto pt-1" onClick={(e) => e.stopPropagation()}>
+                            <LastUpdatedBadge
+                              timestamp={record.LastUpdated}
+                              updatedBy={record.LastUpdatedBy}
+                              fallbackDate="2026-03-20"
+                              className="text-right"
+                            />
+                          </div>
                         </div>
                       </td>
                     </tr>

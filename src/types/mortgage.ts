@@ -13,6 +13,7 @@ export interface MortgageRecord {
   Online: string | null;
   Notes: string | null;
   LastUpdated?: string;
+  LastUpdatedBy?: string;
 }
 
 export type CategoryFilter = 'all' | 'mortgagee' | 'mortgagees' | 'loss_payee' | 'auto_loss_payee' | 'has_portal' | 'recently_updated';

@@ -28,7 +28,8 @@ interface HeaderProps {
   onOpenImport?: () => void;
   onOpenBulkUpdate?: () => void;
   onExport?: (format: 'json' | 'csv') => void;
-  onDownloadWordPressHtml?: () => void;
+  onOpenApprovalQueue?: () => void;
+  pendingApprovalsCount?: number;
 }
 
 export function Header({
@@ -46,7 +47,8 @@ export function Header({
   onOpenImport,
   onOpenBulkUpdate,
   onExport,
-  onDownloadWordPressHtml
+  onOpenApprovalQueue,
+  pendingApprovalsCount
 }: HeaderProps) {
   const { t, isSpanish } = useLanguage();
   const [isShareCopied, setIsShareCopied] = useState(false);
@@ -177,7 +179,8 @@ export function Header({
             onOpenImport={onOpenImport}
             onOpenBulkUpdate={onOpenBulkUpdate}
             onExport={onExport}
-            onDownloadWordPressHtml={onDownloadWordPressHtml}
+            onOpenApprovalQueue={onOpenApprovalQueue}
+            pendingApprovalsCount={pendingApprovalsCount}
           />
         </div>
       </div>

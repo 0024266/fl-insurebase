@@ -117,8 +117,8 @@ export function AdminLoginModal({ isOpen, onClose, onSuccess }: AdminLoginModalP
           <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#e2e8f0]">
             <p className="text-neutral-600 text-xs leading-relaxed">
               {isConfigured
-                ? 'Enter your administrative passcode to unlock shared MongoDB record editing and management.'
-                : 'Claim your initial Admin passcode. It will be securely hashed on the server and saved to MongoDB.'}
+                ? 'Enter your administrative passcode to unlock secure directory management.'
+                : 'Claim your initial Admin passcode for secure administration access.'}
             </p>
           </div>
 
@@ -126,8 +126,8 @@ export function AdminLoginModal({ isOpen, onClose, onSuccess }: AdminLoginModalP
             <Database className={`w-3.5 h-3.5 ${dbConnected ? 'text-emerald-600' : 'text-amber-600'}`} />
             <span>
               {dbConnected
-                ? 'MongoDB Cloud Connected (fl_insurebase)'
-                : 'Configure MONGODB_URI in Secrets for Cloud Sync'}
+                ? 'Secure Cloud Connected'
+                : 'Configure database connection for cloud sync'}
             </span>
           </div>
 

@@ -3,24 +3,43 @@ import express, { Request, Response, NextFunction } from 'express';
 import { createServer as createViteServer } from 'vite';
 import { MongoClient, Db } from 'mongodb';
 import crypto from 'crypto';
+import fs from 'fs';
 import path from 'path';
-import { INITIAL_DATASET } from './src/data/initialRecords';
-import { INITIAL_FLORIDA_PERMIT_DATASET } from './src/data/initialPermitRecords';
-import { INITIAL_CARRIER_RECORDS } from './src/data/initialCarriers';
-import { deduplicateRecords, getRecordId, formatCurrentTimestamp } from './src/utils/formatters';
-import { deduplicatePermitRecords, getPermitRecordId, formatZipCode } from './src/utils/permitFormatters';
+import { formatCurrentTimestamp } from './src/utils/formatters';
+import { formatZipCode } from './src/utils/permitFormatters';
+import { runOneTimeLucas2025Migration } from './src/utils/mongoMigrations';
+import {
+  extractRecordId,
+  generateRobotsTxt,
+  generateSitemapXml,
+  injectMortgageSeoIntoHtml,
+  injectPropertySeoIntoHtml
+} from './src/utils/serverSeo';
 import { MortgageRecord } from './src/types/mortgage';
 import { FloridaZipRecord, BulkUpdateLinksOptions } from './src/types/permits';
 import { CarrierRecord } from './src/types/carrier';
+import {
+  PendingChangeRequest,
+  PendingEntityType,
+  PendingChangeAction
+} from './src/types/pendingChange';
+import {
+  computeRecordDiffs,
+  normalizePhoneOrFax,
+  normalizePortalUrl,
+  getPermitDisplayName
+} from './src/utils/missingData';
+import { validateProposedRecordSafety } from './src/utils/profanityFilter';
+import { verifyTurnstileToken } from './src/utils/turnstileVerify';
 
 const PORT = 3000;
 const DB_NAME = (process.env.MONGODB_DB_NAME || 'fl_insurebase').trim() || 'fl_insurebase';
 
 let mongoClient: MongoClient | null = null;
 let mongoDb: Db | null = null;
-let seedPromise: Promise<void> | null = null;
+let initDbPromise: Promise<void> | null = null;
 
-// In-memory fallback auth state when DB is not yet connected
+// In-memory first-run admin auth fallback when DB is not yet connected in local preview
 let fallbackAdminAuth: { salt: string; hash: string } | null = null;
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
@@ -187,62 +206,41 @@ async function getDb(): Promise<Db | null> {
     }
     mongoDb = mongoClient.db(DB_NAME);
 
-    if (!seedPromise) {
-      seedPromise = ensureSeeded(mongoDb);
+    if (!initDbPromise) {
+      initDbPromise = ensureIndexesAndMigrations(mongoDb).catch((err) => {
+        initDbPromise = null;
+        throw err;
+      });
     }
-    await seedPromise;
+    await initDbPromise;
     return mongoDb;
   } catch (err) {
     console.error('MongoDB connection error:', err instanceof Error ? err.message : 'Unknown error');
     mongoClient = null;
     mongoDb = null;
-    seedPromise = null;
+    initDbPromise = null;
     return null;
   }
 }
 
-async function ensureSeeded(db: Db): Promise<void> {
-  const mCol = db.collection('mortgages');
-  if ((await mCol.countDocuments()) === 0) {
-    const mortgages = deduplicateRecords(INITIAL_DATASET).map((r) => {
-      const recordId = getRecordId(r);
-      const { _id, ...rest } = r;
-      return { _id: recordId as unknown as any, recordId, ...rest };
-    });
-    if (mortgages.length > 0) {
-      await mCol.insertMany(mortgages, { ordered: false }).catch(() => {});
-    }
-  }
-  await mCol.createIndex({ recordId: 1 }, { unique: true }).catch(() => {});
+async function ensureIndexesAndMigrations(db: Db): Promise<void> {
+  await Promise.all([
+    db.collection('mortgages').createIndex({ recordId: 1 }, { unique: true }).catch(() => {}),
+    db.collection('permits').createIndex({ recordId: 1 }, { unique: true }).catch(() => {}),
+    db.collection('permits').createIndex({ County: 1 }).catch(() => {}),
+    db.collection('permits').createIndex({ zip: 1 }).catch(() => {}),
+    db.collection('carriers').createIndex({ id: 1 }, { unique: true }).catch(() => {}),
+    db.collection('carriers').createIndex({ recordId: 1 }).catch(() => {}),
+    db.collection('pending_changes').createIndex({ id: 1 }, { unique: true }).catch(() => {}),
+    db.collection('pending_changes').createIndex({ status: 1, submittedAt: -1 }).catch(() => {}),
+    db.collection('pending_changes').createIndex({ recordId: 1, status: 1 }).catch(() => {})
+  ]);
 
-  const pCol = db.collection('permits');
-  if ((await pCol.countDocuments()) === 0) {
-    const permits = deduplicatePermitRecords(INITIAL_FLORIDA_PERMIT_DATASET).map((r) => {
-      const recordId = getPermitRecordId(r);
-      const { _id, ...rest } = r;
-      return { _id: recordId as unknown as any, recordId, ...rest };
-    });
-    if (permits.length > 0) {
-      await pCol.insertMany(permits, { ordered: false }).catch(() => {});
-    }
-  }
-  await pCol.createIndex({ recordId: 1 }, { unique: true }).catch(() => {});
-
-  const cCol = db.collection('carriers');
-  if ((await cCol.countDocuments()) === 0) {
-    const carriers = INITIAL_CARRIER_RECORDS.map((r) => ({
-      _id: r.id as unknown as any,
-      recordId: r.id,
-      ...r
-    }));
-    if (carriers.length > 0) {
-      await cCol.insertMany(carriers, { ordered: false }).catch(() => {});
-    }
-  }
-  await cCol.createIndex({ id: 1 }, { unique: true }).catch(() => {});
+  await runOneTimeLucas2025Migration(db);
 }
 
 function sanitizeMortgageInput(body: Record<string, unknown>, id: string): MortgageRecord & { recordId: string } {
+  const updatedBy = sanitizeString(body.LastUpdatedBy, 120);
   return {
     _id: { $oid: id },
     recordId: id,
@@ -258,12 +256,14 @@ function sanitizeMortgageInput(body: Record<string, unknown>, id: string): Mortg
     email: sanitizeNullableString(body.email, 200),
     Online: sanitizeNullableUrl(body.Online, 500),
     Notes: sanitizeNullableString(body.Notes, 2000),
-    LastUpdated: sanitizeString(body.LastUpdated, 40) || formatCurrentTimestamp()
+    LastUpdated: sanitizeString(body.LastUpdated, 40) || formatCurrentTimestamp(),
+    ...(updatedBy ? { LastUpdatedBy: updatedBy } : {})
   };
 }
 
 function sanitizePermitInput(body: Record<string, unknown>, id: string): FloridaZipRecord & { recordId: string } {
   const rawZip = typeof body.zip === 'number' || typeof body.zip === 'string' ? body.zip : '';
+  const updatedBy = sanitizeString(body.LastUpdatedBy, 120);
   return {
     _id: { $oid: id },
     recordId: id,
@@ -277,11 +277,13 @@ function sanitizePermitInput(body: Record<string, unknown>, id: string): Florida
     Terrain: sanitizeString(body.Terrain, 10) || undefined,
     lat: typeof body.lat === 'number' && Number.isFinite(body.lat) ? body.lat : undefined,
     long: typeof body.long === 'number' && Number.isFinite(body.long) ? body.long : undefined,
-    LastUpdated: sanitizeString(body.LastUpdated, 40) || formatCurrentTimestamp()
+    LastUpdated: sanitizeString(body.LastUpdated, 40) || formatCurrentTimestamp(),
+    ...(updatedBy ? { LastUpdatedBy: updatedBy } : {})
   };
 }
 
 function sanitizeCarrierInput(body: Record<string, unknown>, id: string): CarrierRecord & { recordId: string } {
+  const updatedBy = sanitizeString(body.LastUpdatedBy, 120);
   return {
     id,
     recordId: id,
@@ -305,7 +307,8 @@ function sanitizeCarrierInput(body: Record<string, unknown>, id: string): Carrie
     Health: Boolean(body.Health),
     Flood: Boolean(body.Flood),
     CitizensTakeout: Boolean(body.CitizensTakeout),
-    LastUpdated: sanitizeString(body.LastUpdated, 40) || new Date().toISOString().slice(0, 10)
+    LastUpdated: sanitizeString(body.LastUpdated, 40) || new Date().toISOString().slice(0, 10),
+    ...(updatedBy ? { LastUpdatedBy: updatedBy } : {})
   };
 }
 
@@ -331,10 +334,16 @@ async function startServer() {
       dbClaimed = Boolean(doc && doc.hash && doc.salt);
     }
     const configured = Boolean(envPass || dbClaimed || fallbackAdminAuth);
+    const turnstileSiteKey = (
+      process.env.TURNSTILE_SITE_KEY ||
+      process.env.VITE_TURNSTILE_SITE_KEY ||
+      ''
+    ).trim();
     res.json({
       configured,
       dbConnected: Boolean(db),
-      dbName: DB_NAME
+      dbName: DB_NAME,
+      ...(turnstileSiteKey ? { turnstileSiteKey } : {})
     });
   });
 
@@ -453,12 +462,9 @@ async function startServer() {
       } catch {
         // ignore fallback error
       }
-      res.json({
-        source: 'static',
-        dbConnected: false,
-        mortgages: null,
-        permits: null,
-        carriers: null
+      res.status(503).json({
+        error: 'MongoDB is not connected. Configure MONGODB_URI to load directory records.',
+        dbConnected: false
       });
       return;
     }
@@ -713,7 +719,31 @@ async function startServer() {
         ? new Set(options.selectedRecordIds.map((id) => sanitizeId(id)))
         : null;
 
-    const allPermits = await db.collection('permits').find({}).toArray();
+    const permitFilter: Record<string, any> = {};
+    if (idsSet && idsSet.size > 0) {
+      permitFilter.recordId = { $in: Array.from(idsSet) };
+    } else if (options.scope === 'county' && normCounty) {
+      permitFilter.County = normCounty;
+    } else if (options.scope === 'city_and_county' && normCounty) {
+      permitFilter.County = normCounty;
+    } else if (options.scope === 'zips' && zipsSet.size > 0) {
+      permitFilter.zip = { $in: Array.from(zipsSet) };
+    }
+
+    const allPermits = await db
+      .collection('permits')
+      .find(permitFilter, {
+        projection: {
+          recordId: 1,
+          City: 1,
+          County: 1,
+          zip: 1,
+          PAlink: 1,
+          PermitByCounty: 1,
+          PermitByCity: 1
+        }
+      })
+      .toArray();
     const bulkOps: any[] = [];
     const now = formatCurrentTimestamp();
 
@@ -762,6 +792,7 @@ async function startServer() {
 
       if (Object.keys(updates).length > 0) {
         updates.LastUpdated = now;
+        updates.LastUpdatedBy = 'Admin';
         bulkOps.push({
           updateOne: {
             filter: { recordId: recId },
@@ -830,18 +861,573 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // --- 6. Mount Vite Dev Server or Production Static Assets ---
+  // --- 5B. Pending Changes & Admin Approval Workflow Routes ---
+  const sanitizeProposedChangesForEntity = (
+    entityType: PendingEntityType,
+    rawProposed: Record<string, any>
+  ): Record<string, any> => {
+    const out: Record<string, any> = {};
+    if (!rawProposed || typeof rawProposed !== 'object') return out;
+
+    if (entityType === 'mortgage') {
+      const allowedKeys = [
+        'Name',
+        'Name2',
+        'Address',
+        'City',
+        'State',
+        'ZIP',
+        'Telephone',
+        'Telephone2',
+        'FAX',
+        'email',
+        'Online',
+        'Notes'
+      ];
+      for (const k of allowedKeys) {
+        if (k in rawProposed && rawProposed[k] !== undefined) {
+          const rawVal = rawProposed[k];
+          if (rawVal === null || rawVal === '') {
+            out[k] = null;
+            continue;
+          }
+          const strVal = sanitizeString(rawVal, k === 'Notes' ? 2000 : 400);
+          if (!strVal) {
+            out[k] = null;
+          } else if (k === 'Telephone' || k === 'Telephone2' || k === 'FAX') {
+            out[k] = normalizePhoneOrFax(strVal);
+          } else if (k === 'Online') {
+            out[k] = normalizePortalUrl(strVal);
+          } else if (k === 'State') {
+            out[k] = strVal.toUpperCase();
+          } else {
+            out[k] = strVal;
+          }
+        }
+      }
+    } else if (entityType === 'carrier') {
+      const allowedKeys = [
+        'Carrier',
+        'OtherNames',
+        'AgentPortalLogin',
+        'Payments',
+        'PublicWebsite',
+        'ForAgents',
+        'CustomerServicePhone',
+        'CustomerServiceEmail',
+        'ClaimsPhone',
+        'ClaimsEmail',
+        'CC_Fee',
+        'Notes'
+      ];
+      for (const k of allowedKeys) {
+        if (k in rawProposed && rawProposed[k] !== undefined) {
+          const rawVal = rawProposed[k];
+          if (rawVal === null || rawVal === '') {
+            out[k] = '';
+            continue;
+          }
+          const strVal = sanitizeString(String(rawVal), k === 'Notes' ? 2000 : 500);
+          if (!strVal) {
+            out[k] = '';
+          } else if (k === 'AgentPortalLogin' || k === 'Payments' || k === 'PublicWebsite') {
+            out[k] = normalizePortalUrl(strVal);
+          } else if (k === 'ForAgents' || k === 'CustomerServicePhone' || k === 'ClaimsPhone') {
+            out[k] = normalizePhoneOrFax(strVal);
+          } else {
+            out[k] = strVal;
+          }
+        }
+      }
+    } else {
+      const allowedKeys = [
+        'City',
+        'County',
+        'zip',
+        'State',
+        'Terrain',
+        'PAlink',
+        'PermitByCounty',
+        'PermitByCity'
+      ];
+      for (const k of allowedKeys) {
+        if (k in rawProposed && rawProposed[k] !== undefined) {
+          const rawVal = rawProposed[k];
+          if (rawVal === null || rawVal === '') {
+            out[k] = null;
+            continue;
+          }
+          const strVal = sanitizeString(String(rawVal), 500);
+          if (!strVal) {
+            out[k] = null;
+          } else if (k === 'PAlink' || k === 'PermitByCounty' || k === 'PermitByCity') {
+            out[k] = normalizePortalUrl(strVal);
+          } else if (k === 'zip') {
+            out[k] = formatZipCode(strVal);
+          } else if (k === 'County' || k === 'State' || k === 'Terrain') {
+            out[k] = strVal.toUpperCase();
+          } else {
+            out[k] = strVal;
+          }
+        }
+      }
+    }
+    return out;
+  };
+
+  app.get('/api/pending-changes', async (req: Request, res: Response) => {
+    const statusFilter = sanitizeString(req.query.status, 30);
+    const entityFilter = sanitizeString(req.query.entityType, 30);
+    const recordIdFilter = sanitizeId(req.query.recordId);
+
+    const db = await getDb();
+    if (!db) {
+      res.status(503).json({ error: 'MongoDB is not connected.' });
+      return;
+    }
+    try {
+      const signingKey = await resolveSigningKey();
+      const isAdminCaller = verifySignedAdminToken(req.headers.authorization, signingKey);
+
+      if (!isAdminCaller) {
+        if (!recordIdFilter) {
+          res.status(401).json({ error: 'Unauthorized. Admin session required.' });
+          return;
+        }
+        const docs = await db
+          .collection('pending_changes')
+          .find(
+            { recordId: recordIdFilter, status: 'pending' },
+            {
+              projection: {
+                id: 1,
+                entityType: 1,
+                action: 1,
+                status: 1,
+                recordId: 1,
+                entityName: 1,
+                submittedAt: 1,
+                diffs: 1
+              }
+            }
+          )
+          .sort({ submittedAt: -1 })
+          .limit(20)
+          .toArray();
+
+        const items = docs.map((d) => {
+          const { _id, ...rest } = d;
+          return { ...rest, id: String(d.id || _id) };
+        });
+        res.json({ ok: true, items });
+        return;
+      }
+
+      const query: Record<string, any> = {};
+      if (statusFilter && statusFilter !== 'all') query.status = statusFilter;
+      if (entityFilter && entityFilter !== 'all') query.entityType = entityFilter;
+      if (recordIdFilter) query.recordId = recordIdFilter;
+
+      const docs = await db
+        .collection('pending_changes')
+        .find(query)
+        .sort({ submittedAt: -1 })
+        .limit(300)
+        .toArray();
+
+      const items = docs.map((d) => {
+        const { _id, ...rest } = d;
+        return { ...rest, id: String(d.id || _id) };
+      });
+      res.json({ ok: true, items });
+    } catch (err) {
+      console.error('Error querying pending_changes:', err);
+      res.status(500).json({ error: 'Failed to load pending changes from database.' });
+    }
+  });
+
+  app.post('/api/pending-changes', async (req: Request, res: Response) => {
+    const db = await getDb();
+    if (!db) {
+      res.status(503).json({ error: 'MongoDB is not connected.' });
+      return;
+    }
+
+    const body = req.body || {};
+    const entityType: PendingEntityType =
+      body.entityType === 'permit'
+        ? 'permit'
+        : body.entityType === 'carrier'
+        ? 'carrier'
+        : 'mortgage';
+    const action: PendingChangeAction =
+      body.action === 'create' ? 'create' : 'update';
+    const rawRecordId = sanitizeId(body.recordId);
+    const recordId =
+      action === 'update'
+        ? rawRecordId
+        : rawRecordId || crypto.randomBytes(12).toString('hex');
+
+    if (action === 'update' && !recordId) {
+      res.status(400).json({ error: 'A valid target recordId is required for record updates.' });
+      return;
+    }
+
+    let liveCurrentRecord: Record<string, any> | null = null;
+
+    if (action === 'update' && recordId) {
+      const colName =
+        entityType === 'mortgage'
+          ? 'mortgages'
+          : entityType === 'carrier'
+          ? 'carriers'
+          : 'permits';
+      const doc =
+        entityType === 'carrier'
+          ? await db.collection(colName).findOne({ $or: [{ id: recordId }, { recordId }] })
+          : await db.collection(colName).findOne({ recordId });
+      if (doc) {
+        liveCurrentRecord = doc as Record<string, any>;
+      } else if (body.currentRecord && typeof body.currentRecord === 'object') {
+        liveCurrentRecord = body.currentRecord;
+      }
+    }
+
+    const cleanProposed = sanitizeProposedChangesForEntity(
+      entityType,
+      body.proposedChanges || {}
+    );
+
+    const turnstileToken = body.turnstileToken;
+    const remoteIp = req.ip || req.headers['x-forwarded-for']?.toString();
+    const turnstileCheck = await verifyTurnstileToken(turnstileToken, remoteIp);
+    if (!turnstileCheck.success) {
+      res.status(400).json({ error: turnstileCheck.error || 'Cloudflare Turnstile verification failed.' });
+      return;
+    }
+
+    const safetyRes = validateProposedRecordSafety(
+      cleanProposed,
+      body.submitterName,
+      body.sourceReference
+    );
+    if (!safetyRes.isClean) {
+      res.status(400).json({ error: safetyRes.error || 'Inappropriate or spam text detected.' });
+      return;
+    }
+
+    const diffs = computeRecordDiffs(entityType, liveCurrentRecord, cleanProposed);
+    if (diffs.length === 0) {
+      res.status(400).json({
+        error: 'No changes detected. Please enter at least one new or modified field value before submitting.'
+      });
+      return;
+    }
+
+    const fallbackName =
+      entityType === 'mortgage'
+        ? sanitizeString(cleanProposed.Name || liveCurrentRecord?.Name || 'Mortgage Lender', 250)
+        : entityType === 'carrier'
+        ? sanitizeString(cleanProposed.Carrier || liveCurrentRecord?.Carrier || 'Insurance Carrier', 250)
+        : getPermitDisplayName((cleanProposed.City ? cleanProposed : liveCurrentRecord) as any);
+
+    const entityName = sanitizeString(body.entityName, 250) || fallbackName;
+    const id = crypto.randomBytes(10).toString('hex');
+    const submittedAt = formatCurrentTimestamp();
+
+    const newRequest: PendingChangeRequest = {
+      id,
+      entityType,
+      action,
+      status: 'pending',
+      recordId,
+      entityName,
+      targetField: sanitizeString(body.targetField, 60) || undefined,
+      currentRecord: liveCurrentRecord,
+      proposedChanges: cleanProposed,
+      diffs,
+      submitterName: sanitizeString(body.submitterName, 120) || undefined,
+      sourceReference: sanitizeString(body.sourceReference, 300) || undefined,
+      submittedAt
+    };
+
+    await db.collection('pending_changes').insertOne({
+      _id: id as unknown as any,
+      ...newRequest
+    });
+
+    res.status(201).json({ ok: true, request: newRequest });
+  });
+
+  app.post('/api/pending-changes/:id/approve', requireAdminAuth, async (req: Request, res: Response) => {
+    const db = await getDb();
+    if (!db) {
+      res.status(503).json({ error: 'MongoDB is not connected.' });
+      return;
+    }
+
+    const reqId = sanitizeId(req.params.id);
+    if (!reqId) {
+      res.status(400).json({ error: 'Invalid pending request ID.' });
+      return;
+    }
+
+    const approvedFields: string[] | null = Array.isArray(req.body?.approvedFields)
+      ? req.body.approvedFields.map((f: unknown) => sanitizeString(f, 60)).filter(Boolean)
+      : null;
+    const reviewNote = sanitizeString(req.body?.reviewNote, 500) || undefined;
+    const now = formatCurrentTimestamp();
+
+    const found = await db.collection('pending_changes').findOne({ id: reqId });
+    if (!found) {
+      res.status(404).json({ error: 'Pending change request not found.' });
+      return;
+    }
+    const { _id: rawPendingId, ...restPending } = found;
+    const pendingDoc: PendingChangeRequest = {
+      ...(restPending as unknown as PendingChangeRequest),
+      id: String(found.id || rawPendingId)
+    };
+
+    // Filter proposedChanges if admin selected specific fields
+    const changesToApply: Record<string, any> = {};
+    const sourceChanges = pendingDoc.proposedChanges || {};
+    for (const key of Object.keys(sourceChanges)) {
+      if (!approvedFields || approvedFields.includes(key)) {
+        changesToApply[key] = sourceChanges[key];
+      }
+    }
+
+    const targetRecordId =
+      sanitizeId(pendingDoc.recordId) || crypto.randomBytes(12).toString('hex');
+    const colName =
+      pendingDoc.entityType === 'mortgage'
+        ? 'mortgages'
+        : pendingDoc.entityType === 'carrier'
+        ? 'carriers'
+        : 'permits';
+
+    let existingLiveRecord: Record<string, any> = {};
+    const existing =
+      pendingDoc.entityType === 'carrier'
+        ? await db.collection(colName).findOne({ $or: [{ id: targetRecordId }, { recordId: targetRecordId }] })
+        : await db.collection(colName).findOne({ recordId: targetRecordId });
+    if (existing) {
+      existingLiveRecord = existing;
+    } else if (pendingDoc.currentRecord) {
+      existingLiveRecord = pendingDoc.currentRecord;
+    }
+
+    const approvedBy = sanitizeString(pendingDoc.submitterName, 120) || 'Contributor';
+    const mergedRaw = {
+      ...existingLiveRecord,
+      ...changesToApply,
+      recordId: targetRecordId,
+      LastUpdated: now,
+      LastUpdatedBy: approvedBy
+    };
+
+    const updatedRecord =
+      pendingDoc.entityType === 'mortgage'
+        ? sanitizeMortgageInput(mergedRaw, targetRecordId)
+        : pendingDoc.entityType === 'carrier'
+        ? sanitizeCarrierInput(mergedRaw, targetRecordId)
+        : sanitizePermitInput(mergedRaw, targetRecordId);
+
+    if (pendingDoc.entityType === 'carrier') {
+      await db.collection(colName).updateOne(
+        { id: targetRecordId },
+        { $set: { ...updatedRecord, id: targetRecordId, recordId: targetRecordId } },
+        { upsert: true }
+      );
+    } else {
+      const { _id, ...docFields } = updatedRecord as MortgageRecord & { recordId: string };
+      await db.collection(colName).updateOne(
+        { recordId: targetRecordId },
+        { $set: { ...docFields, recordId: targetRecordId } },
+        { upsert: true }
+      );
+    }
+    await db.collection('pending_changes').updateOne(
+      { id: reqId },
+      {
+        $set: {
+          status: 'approved',
+          reviewedAt: now,
+          ...(reviewNote ? { reviewNote } : {})
+        }
+      }
+    );
+
+    const updatedRequest: PendingChangeRequest = {
+      ...pendingDoc,
+      status: 'approved',
+      reviewedAt: now,
+      ...(reviewNote ? { reviewNote } : {})
+    };
+
+    res.json({
+      ok: true,
+      updatedRecord,
+      request: updatedRequest
+    });
+  });
+
+  app.post('/api/pending-changes/:id/reject', requireAdminAuth, async (req: Request, res: Response) => {
+    const db = await getDb();
+    if (!db) {
+      res.status(503).json({ error: 'MongoDB is not connected.' });
+      return;
+    }
+
+    const reqId = sanitizeId(req.params.id);
+    if (!reqId) {
+      res.status(400).json({ error: 'Invalid pending request ID.' });
+      return;
+    }
+
+    const reviewNote = sanitizeString(req.body?.reviewNote, 500) || undefined;
+    const now = formatCurrentTimestamp();
+
+    const found = await db.collection('pending_changes').findOne({ id: reqId });
+    if (!found) {
+      res.status(404).json({ error: 'Pending change request not found.' });
+      return;
+    }
+    await db.collection('pending_changes').updateOne(
+      { id: reqId },
+      {
+        $set: {
+          status: 'rejected',
+          reviewedAt: now,
+          ...(reviewNote ? { reviewNote } : {})
+        }
+      }
+    );
+    const { _id, ...rest } = found;
+    const updatedRequest: PendingChangeRequest = {
+      ...(rest as unknown as PendingChangeRequest),
+      id: String(found.id || _id),
+      status: 'rejected',
+      reviewedAt: now,
+      ...(reviewNote ? { reviewNote } : {})
+    };
+    res.json({ ok: true, request: updatedRequest });
+  });
+
+  // --- 6. SEO Endpoints: /robots.txt & Dynamic /sitemap.xml ---
+  const getRequestBaseUrl = (req: Request): string => {
+    const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() || req.protocol || 'https';
+    const host = req.get('host') || 'fl-insurebase.info-dir.workers.dev';
+    return `${proto}://${host}`;
+  };
+
+  app.get('/robots.txt', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(generateRobotsTxt(getRequestBaseUrl(req)));
+  });
+
+  app.get('/sitemap.xml', async (req: Request, res: Response) => {
+    const baseUrl = getRequestBaseUrl(req);
+    let mortgageIds: string[] = [];
+    let permitIds: string[] = [];
+
+    try {
+      const db = await getDb();
+      if (db) {
+        const [mortgages, permits] = await Promise.all([
+          db.collection('mortgages').find({}, { projection: { recordId: 1, _id: 1 } }).toArray(),
+          db.collection('permits').find({}, { projection: { recordId: 1, _id: 1 } }).toArray()
+        ]);
+        mortgageIds = mortgages.map((m) => extractRecordId(m)).filter(Boolean);
+        permitIds = permits.map((p) => extractRecordId(p)).filter(Boolean);
+      }
+    } catch {
+      // Return base URLs when DB is unreachable
+    }
+
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(generateSitemapXml(baseUrl, mortgageIds, permitIds));
+  });
+
+  // Helper to resolve individual mortgage or property record for SSR SEO HTML injection
+  const resolveRecordForSeo = async (type: 'mortgages' | 'permits', rawId: string) => {
+    try {
+      const db = await getDb();
+      if (db) {
+        return await db.collection(type).findOne({ recordId: rawId });
+      }
+    } catch {
+      // Return null when DB is unreachable
+    }
+    return null;
+  };
+
+  // --- 7. Mount Vite Dev Server or Production Static Assets with SSR SEO Injection ---
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa'
     });
+
+    app.get(['/mortgages/:id', '/property/:id'], async (req: Request, res: Response, next: NextFunction) => {
+      const rawId = sanitizeId(req.params.id);
+      if (!rawId || rawId.includes('.')) {
+        next();
+        return;
+      }
+      try {
+        const isMortgage = req.path.startsWith('/mortgages/');
+        const record = await resolveRecordForSeo(isMortgage ? 'mortgages' : 'permits', rawId);
+        if (!record) {
+          next();
+          return;
+        }
+        const indexPath = path.resolve(process.cwd(), 'index.html');
+        const template = fs.readFileSync(indexPath, 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, template);
+        const baseUrl = getRequestBaseUrl(req);
+        const enriched = isMortgage
+          ? injectMortgageSeoIntoHtml(transformed, record as Record<string, any>, rawId, baseUrl)
+          : injectPropertySeoIntoHtml(transformed, record as Record<string, any>, rawId, baseUrl);
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(enriched);
+      } catch {
+        next();
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
+    const distIndexHtmlPath = path.join(distPath, 'index.html');
+
+    app.get(['/mortgages/:id', '/property/:id'], async (req: Request, res: Response) => {
+      const rawId = sanitizeId(req.params.id);
+      try {
+        const isMortgage = req.path.startsWith('/mortgages/');
+        const [template, record] = await Promise.all([
+          fs.promises.readFile(distIndexHtmlPath, 'utf-8'),
+          rawId ? resolveRecordForSeo(isMortgage ? 'mortgages' : 'permits', rawId) : Promise.resolve(null)
+        ]);
+        if (record && rawId) {
+          const baseUrl = getRequestBaseUrl(req);
+          const enriched = isMortgage
+            ? injectMortgageSeoIntoHtml(template, record as Record<string, any>, rawId, baseUrl)
+            : injectPropertySeoIntoHtml(template, record as Record<string, any>, rawId, baseUrl);
+          res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).send(enriched);
+          return;
+        }
+      } catch {
+        // Fallback to standard static file send
+      }
+      res.sendFile(distIndexHtmlPath);
+    });
+
     app.use(express.static(distPath));
     app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      res.sendFile(distIndexHtmlPath);
     });
   }
 

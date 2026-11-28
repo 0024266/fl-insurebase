@@ -28,6 +28,7 @@ import {
   formatPermitLinksForCopy,
   formatLastEditedDateTime
 } from '../utils/permitFormatters';
+import { formatMetadataDate, resolveUpdatedByName } from '../utils/formatters';
 import { useLanguage } from '../context/LanguageContext';
 import { JurisdictionMap } from './JurisdictionMap';
 
@@ -151,14 +152,12 @@ export function PermitDetail({
 
         {/* Header Quick Actions */}
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
-          {record.LastUpdated && (
-            <div className="flex items-center gap-1.5 bg-white border border-[#cbd5e1] rounded-[3px] px-2.5 py-1 text-[11.5px] text-[#555] shadow-2xs">
-              <Clock className="w-3.5 h-3.5 text-[#286090]" />
-              <span>
-                Last Updated: <strong className="font-mono text-[#222]">{formatLastEditedDateTime(record.LastUpdated)}</strong>
-              </span>
-            </div>
-          )}
+          <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200/90 rounded-[3px] px-2.5 py-1 text-[11px] text-slate-500 shadow-2xs tabular-nums">
+            <Clock className="w-3.5 h-3.5 text-slate-400" />
+            <span>
+              Last updated on <strong className="text-slate-600">{formatMetadataDate(record.LastUpdated, '2026-03-20')}</strong> by <strong className="text-slate-600">{resolveUpdatedByName(record.LastUpdatedBy)}</strong>
+            </span>
+          </div>
 
           {onSuggestCorrection && (
             <button
@@ -283,21 +282,19 @@ export function PermitDetail({
               </div>
             </div>
 
-            {/* Last Edited Date & Time */}
+            {/* Last Updated */}
             <div>
               <div className="text-[10.5px] font-bold uppercase text-[#777] flex items-center gap-1">
                 <Clock className="w-3 h-3 text-[#004b91]" />
-                <span>Last Edited</span>
+                <span>Last Updated</span>
               </div>
               <div className="mt-0.5">
                 <span className="text-[12px] font-semibold text-[#111] block">
-                  {formatLastEditedDateTime(record.LastUpdated)}
+                  {formatLastEditedDateTime(record.LastUpdated || '2026-03-20')}
                 </span>
-                {record.LastUpdated && (
-                  <span className="text-[10px] text-[#666] font-mono">
-                    {record.LastUpdated}
-                  </span>
-                )}
+                <span className="text-[10.5px] text-[#666]">
+                  by {resolveUpdatedByName(record.LastUpdatedBy)}
+                </span>
               </div>
             </div>
 

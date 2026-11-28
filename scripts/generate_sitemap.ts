@@ -1,10 +1,11 @@
+import 'dotenv/config';
 import fs from 'fs';
 import path from 'path';
-import { INITIAL_DATASET } from '../src/data/initialRecords';
-import { INITIAL_FLORIDA_PERMIT_DATASET } from '../src/data/initialPermitRecords';
+import { MongoClient } from 'mongodb';
 
 function getMortgageId(record: any): string {
   if (!record) return '';
+  if (typeof record.recordId === 'string' && record.recordId.trim()) return record.recordId.trim();
   if (typeof record._id === 'string') return record._id;
   if (record._id && typeof record._id === 'object' && '$oid' in record._id) {
     return record._id.$oid;
@@ -14,6 +15,7 @@ function getMortgageId(record: any): string {
 
 function getPermitId(record: any): string {
   if (!record) return '';
+  if (typeof record.recordId === 'string' && record.recordId.trim()) return record.recordId.trim();
   if (typeof record._id === 'object' && record._id !== null && '$oid' in record._id) {
     return record._id.$oid;
   }
@@ -21,51 +23,94 @@ function getPermitId(record: any): string {
   return String(record.zip || '');
 }
 
-function escapeXml(unsafe: string): string {
-  if (!unsafe) return '';
-  return unsafe
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
+async function loadLiveRecordsFromMongo(baseUrl: string): Promise<{
+  mortgages: any[];
+  permits: any[];
+  source: string;
+}> {
+  const uri = (process.env.MONGODB_URI || '').trim();
+  const dbName = (process.env.MONGODB_DB_NAME || 'fl_insurebase').trim() || 'fl_insurebase';
+
+  if (uri) {
+    const client = new MongoClient(uri, { serverSelectionTimeoutMS: 6000 });
+    try {
+      await client.connect();
+      const db = client.db(dbName);
+      const [mortgages, permits] = await Promise.all([
+        db.collection('mortgages').find({}, { projection: { recordId: 1, _id: 1 } }).toArray(),
+        db.collection('permits').find({}, { projection: { recordId: 1, _id: 1, zip: 1 } }).toArray()
+      ]);
+      return { mortgages, permits, source: `mongodb:${dbName}` };
+    } catch (err) {
+      console.warn(
+        'Direct MongoDB sitemap fetch failed, trying live API:',
+        err instanceof Error ? err.message : 'Unknown error'
+      );
+    } finally {
+      await client.close().catch(() => {});
+    }
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    const res = await fetch(`${baseUrl}/api/records`, { signal: controller.signal });
+    clearTimeout(timer);
+    if (res.ok) {
+      const data = (await res.json()) as {
+        source?: string;
+        mortgages?: any[];
+        permits?: any[];
+      };
+      if (data && data.source === 'mongodb') {
+        return {
+          mortgages: Array.isArray(data.mortgages) ? data.mortgages : [],
+          permits: Array.isArray(data.permits) ? data.permits : [],
+          source: 'live-api-mongodb'
+        };
+      }
+    }
+  } catch {
+    // Offline build fallback: runtime Worker / Express serves dynamic /sitemap.xml straight from MongoDB
+  }
+
+  return { mortgages: [], permits: [], source: 'base-urls-only' };
 }
 
-function generateSitemapAndNoscript() {
+async function generateSitemap() {
   const baseUrl = (process.env.SITE_URL || 'https://fl-insurebase.info-dir.workers.dev').replace(/\/$/, '');
   const today = new Date().toISOString().split('T')[0];
 
-  const urls: string[] = [];
+  const { mortgages, permits, source } = await loadLiveRecordsFromMongo(baseUrl);
 
-  // Base URLs
-  urls.push(`  <url>
+  const urls: string[] = [
+    `  <url>
     <loc>${baseUrl}/</loc>
     <lastmod>${today}</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
-  </url>`);
-
-  urls.push(`  <url>
+  </url>`,
+    `  <url>
     <loc>${baseUrl}/mortgages</loc>
     <lastmod>${today}</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.9</priority>
-  </url>`);
-
-  urls.push(`  <url>
+  </url>`,
+    `  <url>
     <loc>${baseUrl}/property</loc>
     <lastmod>${today}</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
-  </url>`);
+  </url>`
+  ];
 
-  // Mortgage URLs (Clean Paths)
-  for (const record of INITIAL_DATASET) {
+  const seenMortgages = new Set<string>();
+  for (const record of mortgages) {
     const id = getMortgageId(record);
-    if (id) {
-      const safeId = encodeURIComponent(id);
+    if (id && !seenMortgages.has(id)) {
+      seenMortgages.add(id);
       urls.push(`  <url>
-    <loc>${baseUrl}/mortgages/${safeId}</loc>
+    <loc>${baseUrl}/mortgages/${encodeURIComponent(id)}</loc>
     <lastmod>${today}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
@@ -73,13 +118,13 @@ function generateSitemapAndNoscript() {
     }
   }
 
-  // Permit / Property URLs (Clean Paths)
-  for (const record of INITIAL_FLORIDA_PERMIT_DATASET) {
+  const seenPermits = new Set<string>();
+  for (const record of permits) {
     const id = getPermitId(record);
-    if (id) {
-      const safeId = encodeURIComponent(id);
+    if (id && !seenPermits.has(id)) {
+      seenPermits.add(id);
       urls.push(`  <url>
-    <loc>${baseUrl}/property/${safeId}</loc>
+    <loc>${baseUrl}/property/${encodeURIComponent(id)}</loc>
     <lastmod>${today}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
@@ -95,63 +140,17 @@ ${urls.join('\n')}
 
   const publicSitemapPath = path.resolve('public/sitemap.xml');
   fs.writeFileSync(publicSitemapPath, xmlContent, 'utf8');
-  console.log(`Generated public/sitemap.xml with ${urls.length} URLs.`);
+  console.log(`Generated public/sitemap.xml with ${urls.length} URLs (source: ${source}).`);
 
   const distDir = path.resolve('dist');
   if (fs.existsSync(distDir)) {
     const distSitemapPath = path.resolve('dist/sitemap.xml');
     fs.writeFileSync(distSitemapPath, xmlContent, 'utf8');
-    console.log(`Generated dist/sitemap.xml with ${urls.length} URLs.`);
-  }
-
-  // Generate crawler fallback <noscript> links for top 200 mortgage lenders & Florida counties using clean paths
-  const top200Mortgages = INITIAL_DATASET.slice(0, 200);
-  const topMortgageLis = top200Mortgages.map((rec) => {
-    const id = getMortgageId(rec);
-    const name = escapeXml(rec.Name || 'Lender');
-    const city = escapeXml(rec.City || '');
-    const state = escapeXml(rec.State || 'FL');
-    const zip = escapeXml(rec.ZIP || '');
-    return `        <li><a href="/mortgages/${encodeURIComponent(id)}"><strong>${name}</strong> - ${city}, ${state} ${zip} Mortgagee Clause</a></li>`;
-  }).join('\n');
-
-  const permitLis = INITIAL_FLORIDA_PERMIT_DATASET.map((rec) => {
-    const id = getPermitId(rec);
-    const city = escapeXml(rec.City || 'Florida Jurisdiction');
-    const county = escapeXml(rec.County || '');
-    const zip = escapeXml(String(rec.zip || ''));
-    return `        <li><a href="/property/${encodeURIComponent(id)}"><strong>${city}</strong> (${county} County, FL ${zip}) Property Appraiser &amp; Permits</a></li>`;
-  }).join('\n');
-
-  const noscriptHtml = `    <!-- Static Crawler Pre-Rendering Fallback for SEO Indexing -->
-    <noscript>
-      <div style="padding: 24px; max-width: 900px; margin: 0 auto; font-family: sans-serif; line-height: 1.5; color: #222;">
-        <h1>FL InsureBase - Florida Agent Operations Hub</h1>
-        <p>FL InsureBase provides Florida insurance agents with instant lookup for mortgagee ISAOA/ATIMA loss payee clauses, county property appraiser folios, municipal building permits, and guest carrier credit card payment fee rules.</p>
-        
-        <h2>Top 200 Mortgage Loss Payees &amp; ISAOA Clauses</h2>
-        <ul style="max-height: 400px; overflow-y: auto; padding-left: 20px;">
-${topMortgageLis}
-        </ul>
-
-        <h2>Florida County Property Appraisers &amp; Building Permit Portals</h2>
-        <ul style="max-height: 400px; overflow-y: auto; padding-left: 20px;">
-${permitLis}
-        </ul>
-      </div>
-    </noscript>`;
-
-  // Update index.html noscript section
-  const indexHtmlPath = path.resolve('index.html');
-  if (fs.existsSync(indexHtmlPath)) {
-    let indexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
-    indexHtml = indexHtml.replace(
-      /<!-- Static Crawler Pre-Rendering Fallback for SEO Indexing -->[\s\S]*?<\/noscript>/,
-      noscriptHtml
-    );
-    fs.writeFileSync(indexHtmlPath, indexHtml, 'utf8');
-    console.log('Updated index.html <noscript> crawler pre-rendering block.');
+    console.log(`Generated dist/sitemap.xml with ${urls.length} URLs (source: ${source}).`);
   }
 }
 
-generateSitemapAndNoscript();
+generateSitemap().catch((err) => {
+  console.error('Sitemap generation failed:', err instanceof Error ? err.message : err);
+  process.exit(1);
+});

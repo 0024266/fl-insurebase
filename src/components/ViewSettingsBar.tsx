@@ -13,9 +13,9 @@ import {
   Upload,
   Download,
   Link as LinkIcon,
-  FileText,
   Scale,
-  ShieldCheck
+  ShieldCheck,
+  Clock
 } from 'lucide-react';
 import { usePreferences } from '../context/PreferencesContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -34,7 +34,8 @@ interface ViewSettingsBarProps {
   onOpenImport?: () => void;
   onOpenBulkUpdate?: () => void;
   onExport?: (format: 'json' | 'csv') => void;
-  onDownloadWordPressHtml?: () => void;
+  onOpenApprovalQueue?: () => void;
+  pendingApprovalsCount?: number;
 }
 
 export function ViewSettingsBar({
@@ -50,7 +51,8 @@ export function ViewSettingsBar({
   onOpenImport,
   onOpenBulkUpdate,
   onExport,
-  onDownloadWordPressHtml
+  onOpenApprovalQueue,
+  pendingApprovalsCount = 0
 }: ViewSettingsBarProps) {
   const { t, isSpanish } = useLanguage();
   const {
@@ -361,6 +363,27 @@ export function ViewSettingsBar({
                     </button>
                   )}
 
+                  {onOpenApprovalQueue && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsOpen(false);
+                        onOpenApprovalQueue();
+                      }}
+                      className="w-full text-left px-3 py-1.5 hover:bg-amber-50 flex items-center justify-between rounded-lg cursor-pointer text-amber-900 font-bold border border-amber-200/80 bg-amber-50/50 my-1"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Clock className="w-3.5 h-3.5 text-amber-600" />
+                        <span>Admin Approval Queue</span>
+                      </span>
+                      {pendingApprovalsCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-600 text-white text-[10px] font-bold">
+                          {pendingApprovalsCount}
+                        </span>
+                      )}
+                    </button>
+                  )}
+
                   {onExport && (
                     <button
                       type="button"
@@ -372,20 +395,6 @@ export function ViewSettingsBar({
                     >
                       <Download className="w-3.5 h-3.5 text-slate-500" />
                       <span>Export Backup (JSON)</span>
-                    </button>
-                  )}
-
-                  {onDownloadWordPressHtml && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsOpen(false);
-                        onDownloadWordPressHtml();
-                      }}
-                      className="w-full text-left px-3 py-1.5 hover:bg-slate-50 flex items-center gap-2 rounded-lg cursor-pointer text-sky-800 font-semibold"
-                    >
-                      <FileText className="w-3.5 h-3.5 text-sky-600" />
-                      <span>Download Standalone App</span>
                     </button>
                   )}
 

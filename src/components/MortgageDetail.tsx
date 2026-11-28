@@ -18,18 +18,23 @@ import {
   MessageSquarePlus,
   ShieldCheck,
   MapPin,
-  Download
+  Download,
+  PlusCircle,
+  AlertCircle
 } from 'lucide-react';
 import { MortgageRecord, ClauseCustomization } from '../types/mortgage';
+import { MissingMortgageField } from '../types/pendingChange';
 import {
   getRecordId,
   buildMortgageeClause,
   cleanPhoneUri,
   sanitizeUrl,
   isLossPayee,
-  buildPolicyDocEmail
+  buildPolicyDocEmail,
+  formatMetadataDate,
+  resolveUpdatedByName
 } from '../utils/formatters';
-import { downloadVCard } from '../utils/vcard';
+import { inspectMissingMortgageData, isMissingValue } from '../utils/missingData';
 import { openMailClient } from '../utils/obfuscation';
 import { useLanguage } from '../context/LanguageContext';
 import { copyToClipboard as copyToClipboardHelper } from '../utils/clipboard';
@@ -43,7 +48,7 @@ interface MortgageDetailProps {
   onDelete: (id: string) => void;
   onBack?: () => void;
   onEmailDocs?: (record: MortgageRecord) => void;
-  onSuggestCorrection?: (record: MortgageRecord) => void;
+  onSuggestCorrection?: (record: MortgageRecord, targetField?: MissingMortgageField) => void;
   onToast: (title: string, desc?: string, type?: 'success' | 'info' | 'error') => void;
 }
 
@@ -85,6 +90,7 @@ export function MortgageDetail({
   }
 
   const recordId = getRecordId(record);
+  const missing = inspectMissingMortgageData(record);
   // Standard Mortgagee Clause without loan number as requested
   const standardClauseText = buildMortgageeClause(record);
   const lossPayee = isLossPayee(record);
@@ -97,7 +103,7 @@ export function MortgageDetail({
     propertyAddress: customization.propertyAddress
   });
 
-  const targetEmail = record.email?.trim() || '';
+  const targetEmail = !missing.missingEmail && record.email ? record.email.trim() : '';
 
   const copyToClipboard = async (text: string, key: string, label: string) => {
     if (!text || !text.trim()) return;
@@ -113,12 +119,23 @@ export function MortgageDetail({
     }
   };
 
-  const primaryPhone = record.Telephone || record.Telephone2;
-  const hasFax = Boolean(record.FAX && record.FAX.trim());
+  const primaryPhone = !isMissingValue(record.Telephone)
+    ? record.Telephone
+    : !isMissingValue(record.Telephone2)
+    ? record.Telephone2
+    : undefined;
   const fullAddress = [
-    record.Address,
-    [record.City, record.State, record.ZIP].filter(Boolean).join(' ')
-  ].filter(Boolean).join(', ');
+    !isMissingValue(record.Address) ? record.Address : '',
+    [
+      !isMissingValue(record.City) ? record.City : '',
+      !isMissingValue(record.State) ? record.State : '',
+      !isMissingValue(record.ZIP) ? record.ZIP : ''
+    ]
+      .filter(Boolean)
+      .join(' ')
+  ]
+    .filter(Boolean)
+    .join(', ');
 
   const handleSendEmailApp = () => {
     onToast(
@@ -130,7 +147,24 @@ export function MortgageDetail({
   };
 
   return (
-    <div className="bg-white border border-[#c5ced8] rounded-[4px] p-4 sm:p-5 shadow-xs flex flex-col gap-4 text-[#222] font-sans">
+    <article
+      itemScope
+      itemType="https://schema.org/FinancialService"
+      className="bg-white border border-[#c5ced8] rounded-[4px] p-4 sm:p-5 shadow-xs flex flex-col gap-4 text-[#222] font-sans"
+    >
+      <link itemProp="url" href={`/mortgages/${recordId}`} />
+      <meta itemProp="description" content={`Official mortgagee clause for ${record.Name || 'Mortgage Lender'}: ${standardClauseText.replace(/\n/g, ', ')}`} />
+      {primaryPhone && <meta itemProp="telephone" content={primaryPhone} />}
+      {!missing.missingFax && record.FAX && <meta itemProp="faxNumber" content={record.FAX} />}
+      {!missing.missingEmail && record.email && <meta itemProp="email" content={record.email} />}
+      {fullAddress && (
+        <div itemProp="address" itemScope itemType="https://schema.org/PostalAddress" className="hidden">
+          {record.Address && <meta itemProp="streetAddress" content={record.Address} />}
+          {record.City && <meta itemProp="addressLocality" content={record.City} />}
+          {record.State && <meta itemProp="addressRegion" content={record.State} />}
+          {record.ZIP && <meta itemProp="postalCode" content={record.ZIP} />}
+        </div>
+      )}
       {/* 1. Entity Title Header Card with Last Updated at Top */}
       <div className="bg-[#f8fafd] border border-[#cbd5e1] rounded-[4px] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
         <div className="flex items-start gap-3 min-w-0">
@@ -139,7 +173,7 @@ export function MortgageDetail({
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-[16px] sm:text-[17px] font-bold text-[#286090] leading-snug truncate">
+              <h2 itemProp="name" className="text-[16px] sm:text-[17px] font-bold text-[#286090] leading-snug truncate">
                 {record.Name || 'Unnamed Entity'}
               </h2>
 
@@ -167,8 +201,8 @@ export function MortgageDetail({
               )}
             </div>
 
-            {/* Alternate Names / Servicing Aliases text with copy button */}
-            {record.Name2 && (
+            {/* Alternate Names / Servicing Aliases text with copy button OR + Add Clause button if missing */}
+            {!missing.missingClause && record.Name2 ? (
               <div className="flex items-center gap-1.5 mt-0.5">
                 <span className="text-[10px] uppercase font-bold text-[#64748b] bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 shrink-0">
                   Alternate Names / Servicing Aliases:
@@ -185,10 +219,24 @@ export function MortgageDetail({
                   {copiedKey === 'isaoa_text' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
                 </button>
               </div>
+            ) : (
+              onSuggestCorrection && (
+                <div className="flex items-center gap-1.5 mt-1">
+                  <button
+                    type="button"
+                    onClick={() => onSuggestCorrection(record, 'clause')}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/90 text-[11px] font-semibold cursor-pointer transition-colors"
+                    title="Add missing ISAOA / ATIMA or Loss Payee clause line"
+                  >
+                    <PlusCircle className="w-3 h-3 text-amber-600" />
+                    <span>{isSpanish ? 'Añadir Cláusula ISAOA / ATIMA' : 'Add ISAOA / ATIMA Clause'}</span>
+                  </button>
+                </div>
+              )
             )}
 
-            {/* Street Address with copy button */}
-            {fullAddress && (
+            {/* Street Address with copy button OR + Add Address button if missing */}
+            {!missing.missingAddress && fullAddress ? (
               <div className="flex items-center gap-1.5 text-[12px] text-[#666666] mt-1">
                 <MapPin className="w-3.5 h-3.5 text-[#888888] shrink-0" />
                 <span className="truncate">{fullAddress}</span>
@@ -201,33 +249,47 @@ export function MortgageDetail({
                   {copiedKey === 'address_text' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
                 </button>
               </div>
+            ) : (
+              <div className="flex items-center gap-2 text-[11.5px] text-slate-400 italic mt-1">
+                <MapPin className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+                <span>{isSpanish ? 'Sin dirección postal registrada' : 'No complete mailing address on file'}</span>
+                {onSuggestCorrection && (
+                  <button
+                    type="button"
+                    onClick={() => onSuggestCorrection(record, 'address')}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/90 text-[11px] not-italic font-semibold cursor-pointer transition-colors"
+                  >
+                    <PlusCircle className="w-3 h-3 text-amber-600" />
+                    <span>{isSpanish ? 'Añadir Dirección' : 'Add Address'}</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </div>
 
-        {/* Action Buttons: Download vCard, Last Updated & Suggest Correction */}
-        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center flex-wrap">
-          {/* Download vCard (.vcf) button */}
-          <button
-            type="button"
-            onClick={() => {
-              downloadVCard(record);
-              onToast('vCard Exported', `Exported contact file for ${record.Name || 'Lender'}`, 'success');
-            }}
-            className="qq-btn-secondary py-1 px-2.5 text-[11.5px] flex items-center gap-1 font-bold text-[#0066c0] border-[#0066c0]/30 hover:bg-[#0066c0]/10 cursor-pointer shadow-2xs"
-            title="Download vCard contact file (.vcf) for Outlook / Contacts"
-          >
-            <Download className="w-3.5 h-3.5 text-[#0066c0]" />
-            <span>Download vCard (.vcf)</span>
-          </button>
 
+
+        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center flex-wrap">
           {/* Last Updated Badge */}
-          <div className="flex items-center gap-1.5 bg-white border border-[#cbd5e1] rounded-[3px] px-2.5 py-1 text-[11.5px] text-[#555] shadow-2xs">
-            <Clock className="w-3.5 h-3.5 text-[#286090]" />
+          <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200/90 rounded-[3px] px-2.5 py-1 text-[11px] text-slate-500 shadow-2xs tabular-nums">
+            <Clock className="w-3.5 h-3.5 text-slate-400" />
             <span>
-              Last Updated: <strong className="font-mono text-[#222]">{record.LastUpdated || '2025-01-01'}</strong>
+              Last updated on <strong className="text-slate-600">{formatMetadataDate(record.LastUpdated, '2025-01-01')}</strong> by <strong className="text-slate-600">{resolveUpdatedByName(record.LastUpdatedBy)}</strong>
             </span>
           </div>
+
+          {onSuggestCorrection && missing.hasAnyMissing && (
+            <button
+              type="button"
+              onClick={() => onSuggestCorrection(record, missing.missingFields[0])}
+              className="py-1 px-2.5 rounded-[3px] bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11.5px] flex items-center gap-1 font-bold cursor-pointer shadow-2xs transition-colors"
+              title="Contribute missing phone, fax, portal, or email for this lender"
+            >
+              <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
+              <span>{isSpanish ? 'Completar Datos Faltantes' : 'Update Missing Info'}</span>
+            </button>
+          )}
 
           {onSuggestCorrection && (
             <button
@@ -337,7 +399,7 @@ export function MortgageDetail({
               </div>
               <div className="min-w-0 flex-1">
                 <p className="text-[11px] text-[#444] font-bold uppercase tracking-wider">{t('onlinePortal')}</p>
-                {record.Online && record.Online.trim() ? (
+                {!missing.missingPortal && record.Online ? (
                   <a
                     href={sanitizeUrl(record.Online)}
                     target="_blank"
@@ -347,12 +409,25 @@ export function MortgageDetail({
                     {record.Online}
                   </a>
                 ) : (
-                  <span className="text-[11.5px] text-[#999] italic">{t('noPortal')}</span>
+                  <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                    <span className="text-[11.5px] text-slate-400 italic">{t('noPortal')}</span>
+                    {onSuggestCorrection && (
+                      <button
+                        type="button"
+                        onClick={() => onSuggestCorrection(record, 'portal')}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200/80 text-[11px] font-semibold cursor-pointer transition-colors"
+                        title="Add missing online portal URL for this lender"
+                      >
+                        <PlusCircle className="w-3 h-3" />
+                        <span>{isSpanish ? 'Añadir Portal' : 'Add Portal'}</span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
 
-            {record.Online && record.Online.trim() && (
+            {!missing.missingPortal && record.Online && (
               <div className="flex items-center gap-1.5 shrink-0">
                 <a
                   href={sanitizeUrl(record.Online)}
@@ -397,7 +472,13 @@ export function MortgageDetail({
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-[10.5px] text-[#666] font-medium">{t('phone')}</p>
-                  <CopyableContact value={primaryPhone} type="phone" />
+                  <CopyableContact
+                    value={primaryPhone}
+                    type="phone"
+                    onAddMissing={
+                      onSuggestCorrection ? () => onSuggestCorrection(record, 'phone') : undefined
+                    }
+                  />
                 </div>
               </div>
             </div>
@@ -410,7 +491,13 @@ export function MortgageDetail({
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-[10.5px] text-[#666] font-medium">{t('fax')}</p>
-                  <CopyableContact value={record.FAX} type="fax" />
+                  <CopyableContact
+                    value={record.FAX}
+                    type="fax"
+                    onAddMissing={
+                      onSuggestCorrection ? () => onSuggestCorrection(record, 'fax') : undefined
+                    }
+                  />
                 </div>
               </div>
             </div>
@@ -546,20 +633,33 @@ export function MortgageDetail({
           </div>
         )}
 
-        {/* Registered Email Display with Copy button (Send To override removed as requested) */}
+        {/* Registered Email Display with Copy button or + Add Email button if missing */}
         <div className="p-3 bg-[#fafbfc] border-b border-[#edf2f7] text-[12px]">
           <div className="flex items-center justify-between p-2 bg-white border border-[#e2e8f0] rounded-[2px]">
             <div className="min-w-0">
               <span className="text-[10.5px] text-[#718096] font-medium block">Registered Email</span>
-              {record.email && record.email.trim() ? (
+              {!missing.missingEmail && record.email ? (
                 <span className="font-mono text-[#286090] font-semibold truncate block select-all">
                   {record.email}
                 </span>
               ) : (
-                <span className="text-[11.5px] text-[#999] italic">No direct email on file</span>
+                <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                  <span className="text-[11.5px] text-slate-400 italic">No direct email on file</span>
+                  {onSuggestCorrection && (
+                    <button
+                      type="button"
+                      onClick={() => onSuggestCorrection(record, 'email')}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200/80 text-[11px] font-semibold cursor-pointer transition-colors"
+                      title="Contribute missing email address for this lender"
+                    >
+                      <PlusCircle className="w-3 h-3" />
+                      <span>{isSpanish ? 'Añadir Correo' : 'Add Email'}</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
-            {record.email && record.email.trim() && (
+            {!missing.missingEmail && record.email && (
               <button
                 type="button"
                 onClick={() => copyToClipboard(record.email!, 'registered_email', 'Email Address')}
@@ -631,6 +731,6 @@ export function MortgageDetail({
           </div>
         </div>
       )}
-    </div>
+    </article>
   );
 }

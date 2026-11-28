@@ -1,11 +1,10 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   CarrierRecord,
   CarrierLobFilter,
   CarrierSortOption,
   CarrierStats
 } from '../types/carrier';
-import { INITIAL_CARRIER_RECORDS } from '../data/initialCarriers';
 import {
   isNoCcFeeCarrier,
   classifyCcFee,
@@ -13,6 +12,7 @@ import {
 } from '../utils/carrierFormatters';
 import {
   fetchDirectoryFromMongo,
+  invalidateDirectoryCache,
   syncCreateCarrier,
   syncUpdateCarrier,
   syncDeleteCarrier
@@ -24,37 +24,114 @@ const DELETED_IDS_KEY = 'agency_carriers_deleted_ids';
 export function useCarriers(
   onToast?: (title: string, desc?: string, type?: 'success' | 'info' | 'error') => void
 ) {
-  const [records, setRecords] = useState<CarrierRecord[]>(() => INITIAL_CARRIER_RECORDS);
+  const [records, setRecords] = useState<CarrierRecord[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [lobFilter, setLobFilter] = useState<CarrierLobFilter>('all');
   const [citizensTakeoutOnly, setCitizensTakeoutOnly] = useState<boolean>(false);
   const [noCcFeeOnly, setNoCcFeeOnly] = useState<boolean>(false);
   const [sortOption, setSortOption] = useState<CarrierSortOption>('name_asc');
-  const [selectedId, setSelectedId] = useState<string>('');
+  const [selectedId, setSelectedId] = useState<string>(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const match = window.location.pathname.match(/^\/(?:carriers|carrier)\/([^/]+)/i);
+        if (match && match[1]) return decodeURIComponent(match[1]);
+      }
+    } catch {
+      // ignore
+    }
+    return '';
+  });
 
-  // Load records from shared MongoDB database on page load
+  const mountedRef = useRef(true);
+
+  const loadRecords = useCallback(async (forceRefresh = false) => {
+    setIsLoading(true);
+    setLoadError(null);
+    if (forceRefresh) {
+      invalidateDirectoryCache();
+    }
+    try {
+      const res = await fetchDirectoryFromMongo(forceRefresh);
+      if (!mountedRef.current) return;
+      if (res && res.source === 'mongodb' && Array.isArray(res.carriers)) {
+        setRecords(res.carriers);
+      } else {
+        setLoadError('Unable to load carrier shortcuts from the database.');
+      }
+    } catch {
+      if (!mountedRef.current) return;
+      setLoadError('Unable to load carrier shortcuts from the database.');
+    } finally {
+      if (mountedRef.current) {
+        setIsLoading(false);
+      }
+    }
+  }, []);
+
+  // Load records from MongoDB database on page load
   useEffect(() => {
-    let mounted = true;
+    mountedRef.current = true;
     try {
       localStorage.removeItem(STORAGE_KEY);
       localStorage.removeItem(DELETED_IDS_KEY);
     } catch {
       // ignore
     }
-    fetchDirectoryFromMongo().then((res) => {
-      if (mounted && res && res.source === 'mongodb' && Array.isArray(res.carriers) && res.carriers.length > 0) {
-        setRecords(res.carriers);
-      }
-    });
+    loadRecords(false);
     return () => {
-      mounted = false;
+      mountedRef.current = false;
     };
-  }, []);
+  }, [loadRecords]);
+
+  const refreshRecords = useCallback(() => {
+    loadRecords(true);
+  }, [loadRecords]);
+
+  // Precomputed lowercase & phone-digit search index per carrier ID
+  const searchIndexMap = useMemo(() => {
+    const map = new Map<string, { normalizedText: string; compactText: string; phoneDigits: string }>();
+    for (const rec of records) {
+      const textFields = [
+        rec.Carrier,
+        rec.OtherNames,
+        rec.Notes,
+        rec.CC_Fee,
+        rec.ForAgents,
+        rec.CustomerServicePhone,
+        rec.CustomerServiceEmail,
+        rec.ClaimsPhone,
+        rec.ClaimsEmail,
+        rec.PublicWebsite
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+
+      const normalizedText = textFields
+        .replace(/property\s*&\s*casualty/g, 'property & casualty p&c')
+        .replace(/\s+/g, ' ');
+      const compactText = normalizedText.replace(/[^a-z0-9]/g, '');
+      const phoneDigits = [
+        rec.ForAgents,
+        rec.CustomerServicePhone,
+        rec.ClaimsPhone
+      ]
+        .filter(Boolean)
+        .join('')
+        .replace(/\D/g, '');
+
+      map.set(rec.id, { normalizedText, compactText, phoneDigits });
+    }
+    return map;
+  }, [records]);
 
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const qDigits = q.replace(/\D/g, '');
+    const compactQuery = q.replace(/[^a-z0-9]/g, '');
 
     const filtered = records.filter((rec) => {
       // 1. Line of Business filter
@@ -72,46 +149,17 @@ export function useCarriers(
         return false;
       }
 
-      // 4. Instant Search across Carrier, OtherNames, Notes, phones, and emails
+      // 4. Instant Search using precomputed index
       if (q) {
-        const textFields = [
-          rec.Carrier,
-          rec.OtherNames,
-          rec.Notes,
-          rec.CC_Fee,
-          rec.ForAgents,
-          rec.CustomerServicePhone,
-          rec.CustomerServiceEmail,
-          rec.ClaimsPhone,
-          rec.ClaimsEmail,
-          rec.PublicWebsite
-        ]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase();
-
-        const normalizedText = textFields
-          .replace(/property\s*&\s*casualty/g, 'property & casualty p&c')
-          .replace(/\s+/g, ' ');
-        const compactText = normalizedText.replace(/[^a-z0-9]/g, '');
-        const compactQuery = q.replace(/[^a-z0-9]/g, '');
+        const indexed = searchIndexMap.get(rec.id);
+        if (!indexed) return false;
 
         const matchesText =
-          normalizedText.includes(q) ||
-          (compactQuery.length >= 2 && compactText.includes(compactQuery));
+          indexed.normalizedText.includes(q) ||
+          (compactQuery.length >= 2 && indexed.compactText.includes(compactQuery));
 
-        let matchesPhoneDigits = false;
-        if (qDigits.length >= 3) {
-          const allDigits = [
-            rec.ForAgents,
-            rec.CustomerServicePhone,
-            rec.ClaimsPhone
-          ]
-            .filter(Boolean)
-            .join('')
-            .replace(/\D/g, '');
-          matchesPhoneDigits = allDigits.includes(qDigits);
-        }
+        const matchesPhoneDigits =
+          qDigits.length >= 3 && indexed.phoneDigits.includes(qDigits);
 
         if (!matchesText && !matchesPhoneDigits) {
           return false;
@@ -145,7 +193,7 @@ export function useCarriers(
       }
       return a.Carrier.localeCompare(b.Carrier);
     });
-  }, [records, searchQuery, lobFilter, citizensTakeoutOnly, noCcFeeOnly, sortOption]);
+  }, [records, searchIndexMap, searchQuery, lobFilter, citizensTakeoutOnly, noCcFeeOnly, sortOption]);
 
   const stats: CarrierStats = useMemo(() => {
     let noFeeCount = 0;
@@ -186,21 +234,27 @@ export function useCarriers(
     (data: Omit<CarrierRecord, 'id' | 'LastUpdated'>): string => {
       const existingIds = new Set(records.map((r) => r.id));
       const newId = generateCarrierSlug(data.Carrier, existingIds);
+      const previousSelectedId = selectedId;
       const today = new Date().toISOString().split('T')[0];
       const newRecord: CarrierRecord = {
         ...data,
         id: newId,
-        LastUpdated: today
+        LastUpdated: today,
+        LastUpdatedBy: data.LastUpdatedBy || 'Admin'
       };
       setRecords((prev) => [newRecord, ...prev]);
       syncCreateCarrier(newRecord).then((ok) => {
-        if (!ok && onToast) {
-          onToast('Database Sync Error', `Could not save "${newRecord.Carrier}" to MongoDB. Verify your Admin session.`, 'error');
+        if (!ok) {
+          setRecords((prev) => prev.filter((rec) => rec.id !== newId));
+          setSelectedId(previousSelectedId);
+          if (onToast) {
+            onToast('Database Sync Error', `Could not save "${newRecord.Carrier}" to MongoDB. Changes were reverted.`, 'error');
+          }
         }
       });
       return newId;
     },
-    [records, onToast]
+    [records, selectedId, onToast]
   );
 
   const updateRecord = useCallback(
@@ -212,35 +266,57 @@ export function useCarriers(
         ...existing,
         ...data,
         id,
-        LastUpdated: today
+        LastUpdated: today,
+        LastUpdatedBy: data.LastUpdatedBy || 'Admin'
       };
       setRecords((prev) => prev.map((rec) => (rec.id === id ? updated : rec)));
       syncUpdateCarrier(id, updated).then((ok) => {
-        if (!ok && onToast) {
-          onToast('Database Sync Error', `Could not update "${updated.Carrier}" in MongoDB. Verify your Admin session.`, 'error');
+        if (!ok) {
+          setRecords((prev) => prev.map((rec) => (rec.id === id ? existing : rec)));
+          if (onToast) {
+            onToast('Database Sync Error', `Could not update "${updated.Carrier}" in MongoDB. Changes were reverted.`, 'error');
+          }
         }
       });
     },
     [records, onToast]
   );
 
+  const applyApprovedRecord = useCallback((approvedRecord: CarrierRecord) => {
+    const targetId = approvedRecord.id;
+    if (!targetId) return;
+    setRecords((prev) => {
+      const exists = prev.some((rec) => rec.id === targetId);
+      if (exists) {
+        return prev.map((rec) => (rec.id === targetId ? { ...rec, ...approvedRecord } : rec));
+      }
+      return [approvedRecord, ...prev];
+    });
+  }, []);
+
   const deleteRecord = useCallback(
     (id: string) => {
+      const previousRecords = records;
+      const previousSelectedId = selectedId;
       setRecords((prev) => prev.filter((r) => r.id !== id));
       if (selectedId === id) {
         setSelectedId('');
       }
       syncDeleteCarrier(id).then((ok) => {
-        if (onToast) {
-          if (ok) {
+        if (ok) {
+          if (onToast) {
             onToast('Carrier Deleted', 'Carrier record removed from MongoDB.', 'info');
-          } else {
-            onToast('Database Sync Error', 'Could not delete carrier from MongoDB. Verify your Admin session.', 'error');
+          }
+        } else {
+          setRecords(previousRecords);
+          setSelectedId(previousSelectedId);
+          if (onToast) {
+            onToast('Database Sync Error', 'Could not delete carrier from MongoDB. Changes were reverted.', 'error');
           }
         }
       });
     },
-    [selectedId, onToast]
+    [records, selectedId, onToast]
   );
 
   const exportData = useCallback(
@@ -323,6 +399,9 @@ export function useCarriers(
 
   return {
     records,
+    isLoading,
+    loadError,
+    refreshRecords,
     filteredRecords,
     searchQuery,
     setSearchQuery,
@@ -340,6 +419,7 @@ export function useCarriers(
     stats,
     createRecord,
     updateRecord,
+    applyApprovedRecord,
     deleteRecord,
     exportData,
     resetFilters

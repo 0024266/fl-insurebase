@@ -27,6 +27,7 @@ import {
 import { renderCcFeeBadge, renderLobBadges } from './CarrierCard';
 import { QuickViewModal } from './QuickViewModal';
 import { useLanguage } from '../context/LanguageContext';
+import { formatMetadataDate, resolveUpdatedByName } from '../utils/formatters';
 
 interface CarrierDetailModalProps {
   isOpen: boolean;
@@ -152,9 +153,11 @@ export function CarrierDetailModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            <div className="flex items-center gap-1 bg-white border border-[#cbd5e1] rounded-[3px] px-2 py-1 text-[11px] text-[#555]">
-              <Clock className="w-3 h-3 text-[#286090]" />
-              <span>Updated: {record.LastUpdated || '2025-05-22'}</span>
+            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200/90 rounded-[3px] px-2.5 py-1 text-[11px] text-slate-500 tabular-nums">
+              <Clock className="w-3 h-3 text-slate-400" />
+              <span>
+                Last updated on <strong className="text-slate-600">{formatMetadataDate(record.LastUpdated, '2025-05-22')}</strong> by <strong className="text-slate-600">{resolveUpdatedByName(record.LastUpdatedBy)}</strong>
+              </span>
             </div>
 
             {onSuggestCorrection && (

@@ -97,8 +97,8 @@ export function buildCleanPath(state: UrlShareState): string {
   const queryParams = new URLSearchParams();
   if (state.q && state.q.trim()) queryParams.set('q', state.q.trim());
   if (state.county && state.county.trim()) queryParams.set('county', state.county.trim());
-  if (state.lang) queryParams.set('lang', state.lang);
-  if (state.view === 'detail') queryParams.set('view', 'detail');
+  if (state.lang && state.lang !== 'en') queryParams.set('lang', state.lang);
+  if (state.view === 'detail' && !state.id) queryParams.set('view', 'detail');
 
   const queryString = queryParams.toString();
   return queryString ? `${path}?${queryString}` : path;

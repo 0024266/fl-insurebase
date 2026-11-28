@@ -304,7 +304,6 @@ export function matchesSearch(record: MortgageRecord, query: string): boolean {
 
   const combinedSearchContent = [
     record.Name || '',
-    record.Name2 || '',
     record.Address || '',
     record.City || '',
     record.State || '',
@@ -476,7 +475,10 @@ export function deduplicateRecords(rawRecords: MortgageRecord[]): MortgageRecord
           : secondary.Notes,
         LastUpdated: (base.LastUpdated && base.LastUpdated > (secondary.LastUpdated || ''))
           ? base.LastUpdated
-          : (secondary.LastUpdated || base.LastUpdated)
+          : (secondary.LastUpdated || base.LastUpdated),
+        LastUpdatedBy: (base.LastUpdated && base.LastUpdated > (secondary.LastUpdated || ''))
+          ? (base.LastUpdatedBy || secondary.LastUpdatedBy)
+          : (secondary.LastUpdatedBy || base.LastUpdatedBy)
       };
 
       mergedMap.set(dedupeKey, mergedRecord);
@@ -498,3 +500,54 @@ export function formatCurrentTimestamp(): string {
   const minutes = String(now.getMinutes()).padStart(2, '0');
   return `${year}-${month}-${day} ${hours}:${minutes}`;
 }
+
+/**
+ * Formats a record's LastUpdated timestamp into a clean date string (e.g., "Mar 20, 2026")
+ */
+export function formatMetadataDate(
+  timestamp?: string | null,
+  fallbackTimestamp = '2025-01-01'
+): string {
+  const tryParseDate = (raw?: string | null): Date | null => {
+    if (!raw || !raw.trim()) return null;
+    const val = raw.trim();
+
+    // Match YYYY-MM-DD (optionally followed by time like "2020-01-01 0:00" or "2026-11-27 15:01")
+    const dateMatch = val.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:\b|[T\s])/);
+    if (dateMatch) {
+      const year = Number(dateMatch[1]);
+      const month = Number(dateMatch[2]);
+      const day = Number(dateMatch[3]);
+      if (year >= 1900 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        return new Date(year, month - 1, day);
+      }
+    }
+
+    const parsed = new Date(val);
+    if (!isNaN(parsed.getTime())) {
+      return parsed;
+    }
+    return null;
+  };
+
+  const dateObj = tryParseDate(timestamp) || tryParseDate(fallbackTimestamp);
+  if (!dateObj) return 'Jan 1, 2025';
+
+  return dateObj.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric'
+  });
+}
+
+/**
+ * Resolves a clean display name for the person/source who last updated a record
+ */
+export function resolveUpdatedByName(
+  updatedBy?: string | null,
+  fallbackName = 'FL InsureBase'
+): string {
+  const cleaned = (updatedBy || '').trim();
+  return cleaned || fallbackName;
+}
+

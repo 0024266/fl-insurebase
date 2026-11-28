@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   CreditCard,
   ExternalLink,
@@ -35,13 +35,19 @@ import {
   renderCcFeeBadge,
   renderLobBadges
 } from './CarrierCard';
+import { LastUpdatedBadge } from './LastUpdatedBadge';
 
 interface CarrierListProps {
   records: CarrierRecord[];
+  totalCount?: number;
   selectedId: string;
   onSelect: (id: string) => void;
   searchQuery: string;
   isAdmin?: boolean;
+  isLoading?: boolean;
+  loadError?: string | null;
+  onRetry?: () => void;
+  onResetFilters?: () => void;
   onEdit?: (record: CarrierRecord) => void;
   onDuplicate?: (record: CarrierRecord) => void;
   onDelete?: (id: string) => void;
@@ -50,10 +56,15 @@ interface CarrierListProps {
 
 export function CarrierList({
   records,
+  totalCount,
   selectedId,
   onSelect,
   searchQuery,
   isAdmin = false,
+  isLoading = false,
+  loadError = null,
+  onRetry,
+  onResetFilters,
   onEdit,
   onDuplicate,
   onDelete,
@@ -71,10 +82,13 @@ export function CarrierList({
   const totalPages =
     pageSize === -1 ? 1 : Math.max(1, Math.ceil(records.length / pageSize));
 
-  const paginatedRecords =
-    pageSize === -1
-      ? records
-      : records.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const paginatedRecords = useMemo(
+    () =>
+      pageSize === -1
+        ? records
+        : records.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [records, currentPage, pageSize]
+  );
 
   const startIdx = records.length === 0 ? 0 : (currentPage - 1) * (pageSize === -1 ? records.length : pageSize) + 1;
   const endIdx =
@@ -103,20 +117,83 @@ export function CarrierList({
     );
   };
 
+  if (isLoading && records.length === 0) {
+    return (
+      <div
+        className="bg-white border border-slate-200/90 rounded-xl p-10 text-center text-slate-600 shadow-2xs flex flex-col items-center justify-center gap-3"
+        role="status"
+        aria-live="polite"
+      >
+        <div className="w-7 h-7 rounded-full border-2 border-slate-200 border-t-sky-600 animate-spin" />
+        <p className="text-sm font-semibold text-slate-800">
+          {isSpanish ? 'Cargando accesos de aseguradoras...' : 'Loading carrier shortcuts...'}
+        </p>
+      </div>
+    );
+  }
+
+  if (loadError && records.length === 0) {
+    return (
+      <div className="bg-white border border-rose-200 rounded-xl p-10 text-center text-slate-600 shadow-2xs">
+        <AlertCircle className="w-10 h-10 text-rose-500 mx-auto mb-3" />
+        <h3 className="text-sm font-bold text-slate-900">
+          {isSpanish ? 'No se pudieron cargar las aseguradoras' : 'Unable to Load Carrier Shortcuts'}
+        </h3>
+        <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">{loadError}</p>
+        {onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="mt-4 px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+          >
+            {isSpanish ? 'Reintentar' : 'Retry'}
+          </button>
+        )}
+      </div>
+    );
+  }
+
   if (records.length === 0) {
+    const isEmptyDatabase = totalCount === 0;
     return (
       <div className="bg-white border border-slate-200/90 rounded-xl p-10 text-center text-slate-600 shadow-2xs">
         <Building2 className="w-10 h-10 text-slate-400 mx-auto mb-3" />
         <h3 className="text-sm font-bold text-slate-900">
-          {isSpanish
+          {isEmptyDatabase
+            ? isSpanish
+              ? 'No hay aseguradoras disponibles todavía'
+              : 'No Carrier Shortcuts in Directory Yet'
+            : isSpanish
             ? 'No se encontraron aseguradoras con estos filtros'
             : 'No Matching Carrier Shortcuts Found'}
         </h3>
         <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-          {isSpanish
+          {isEmptyDatabase
+            ? isSpanish
+              ? 'El directorio actualmente no contiene aseguradoras. Puede recargar para verificar actualizaciones.'
+              : 'The carrier shortcuts directory currently has no records. Refresh to check again.'
+            : isSpanish
             ? 'Intente buscar por otro nombre, línea de negocio o desactive los filtros activos.'
             : 'Try searching a different carrier name, alias, phone number, or clearing active LOB filters.'}
         </p>
+        {isEmptyDatabase && onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="mt-4 px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+          >
+            {isSpanish ? 'Actualizar' : 'Refresh'}
+          </button>
+        )}
+        {!isEmptyDatabase && onResetFilters && (
+          <button
+            type="button"
+            onClick={onResetFilters}
+            className="mt-4 px-4 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-semibold cursor-pointer transition-colors"
+          >
+            {isSpanish ? 'Limpiar Filtros' : 'Clear Filters'}
+          </button>
+        )}
       </div>
     );
   }
@@ -529,71 +606,81 @@ export function CarrierList({
                         className={`${compactView ? 'px-3 py-2.5' : 'px-3.5 py-3.5'} align-top`}
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <div className="flex flex-col gap-2">
-                          {/* Primary & Secondary Action Buttons */}
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {paymentUrl ? (
-                              <a
-                                href={paymentUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="py-1.5 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white border border-sky-700/80 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors"
-                                title={`Make Insured Payment for ${record.Carrier}`}
-                              >
-                                <CreditCard className="w-3.5 h-3.5" />
-                                <span>Make Payment</span>
-                                <ExternalLink className="w-2.5 h-2.5 opacity-85" />
-                              </a>
-                            ) : (
-                              <span className="text-xs text-slate-400 py-1.5 px-2.5 border border-slate-200/70 rounded-lg bg-slate-50/70">
-                                No Payment Link
-                              </span>
-                            )}
+                        <div className="flex flex-col justify-between gap-2 min-h-[72px]">
+                          <div className="space-y-2">
+                            {/* Primary & Secondary Action Buttons */}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {paymentUrl ? (
+                                <a
+                                  href={paymentUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="py-1.5 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white border border-sky-700/80 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors"
+                                  title={`Make Insured Payment for ${record.Carrier}`}
+                                >
+                                  <CreditCard className="w-3.5 h-3.5" />
+                                  <span>Make Payment</span>
+                                  <ExternalLink className="w-2.5 h-2.5 opacity-85" />
+                                </a>
+                              ) : (
+                                <span className="text-xs text-slate-400 py-1.5 px-2.5 border border-slate-200/70 rounded-lg bg-slate-50/70">
+                                  No Payment Link
+                                </span>
+                              )}
 
-                            {agentPortalUrl ? (
-                              <a
-                                href={agentPortalUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="py-1.5 px-3 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200/90 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors"
-                                title={`Agent Portal Login for ${record.Carrier}`}
-                              >
-                                <KeyRound className="w-3 h-3 text-sky-700" />
-                                <span>Agent Portal</span>
-                                <ExternalLink className="w-2.5 h-2.5 opacity-70" />
-                              </a>
-                            ) : null}
+                              {agentPortalUrl ? (
+                                <a
+                                  href={agentPortalUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="py-1.5 px-3 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200/90 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors"
+                                  title={`Agent Portal Login for ${record.Carrier}`}
+                                >
+                                  <KeyRound className="w-3 h-3 text-sky-700" />
+                                  <span>Agent Portal</span>
+                                  <ExternalLink className="w-2.5 h-2.5 opacity-70" />
+                                </a>
+                              ) : null}
 
-                            {publicWebUrl ? (
-                              <a
-                                href={publicWebUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="py-1.5 px-2.5 rounded-lg bg-white hover:bg-slate-50 text-slate-600 border border-slate-200/90 text-xs font-medium inline-flex items-center gap-1 transition-colors"
-                                title={`Public Website: ${publicWebUrl}`}
-                              >
-                                <Globe className="w-3 h-3 text-slate-500" />
-                                <span>Website</span>
-                              </a>
-                            ) : null}
+                              {publicWebUrl ? (
+                                <a
+                                  href={publicWebUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="py-1.5 px-2.5 rounded-lg bg-white hover:bg-slate-50 text-slate-600 border border-slate-200/90 text-xs font-medium inline-flex items-center gap-1 transition-colors"
+                                  title={`Public Website: ${publicWebUrl}`}
+                                >
+                                  <Globe className="w-3 h-3 text-slate-500" />
+                                  <span>Website</span>
+                                </a>
+                              ) : null}
+                            </div>
+
+                            {/* Credit Card Fee Badge + Copy Payment Link */}
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {renderCcFeeBadge(record.CC_Fee)}
+                              {paymentUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleQuickCopy('Payment URL', paymentUrl)
+                                  }
+                                  className="text-[11px] text-sky-700 hover:text-sky-900 hover:underline inline-flex items-center gap-1 cursor-pointer font-semibold"
+                                  title="Copy Payment Link for Insured"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy Pay Link</span>
+                                </button>
+                              )}
+                            </div>
                           </div>
 
-                          {/* Credit Card Fee Badge + Copy Payment Link */}
-                          <div className="flex items-center gap-2 flex-wrap">
-                            {renderCcFeeBadge(record.CC_Fee)}
-                            {paymentUrl && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleQuickCopy('Payment URL', paymentUrl)
-                                }
-                                className="text-[11px] text-sky-700 hover:text-sky-900 hover:underline inline-flex items-center gap-1 cursor-pointer font-semibold"
-                                title="Copy Payment Link for Insured"
-                              >
-                                <Copy className="w-3 h-3" />
-                                <span>Copy Pay Link</span>
-                              </button>
-                            )}
+                          <div className="flex justify-end mt-auto pt-1">
+                            <LastUpdatedBadge
+                              timestamp={record.LastUpdated}
+                              updatedBy={record.LastUpdatedBy}
+                              fallbackDate="2025-05-22"
+                            />
                           </div>
                         </div>
                       </td>

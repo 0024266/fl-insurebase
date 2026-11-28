@@ -21,6 +21,7 @@ export interface CarrierRecord {
   Flood: boolean;
   CitizensTakeout: boolean;
   LastUpdated?: string;
+  LastUpdatedBy?: string;
 }
 
 export type CarrierLobFilter =

@@ -39,13 +39,9 @@ export function formatZipCode(zip: number | string): string {
 }
 
 /**
- * Multi-field search matching against ZIP, City, County, Terrain, and Rating Classifications (PPC, Wind Zone, BCEGS, CSP)
+ * Precomputes lowercase searchable text for a Florida permit record (ZIP, City, County, Terrain, and Rating Classifications)
  */
-export function matchesPermitSearch(record: FloridaZipRecord, query: string): boolean {
-  if (!query) return true;
-  const q = query.toLowerCase().trim();
-  const rawTerms = q.split(/\s+/).filter(Boolean);
-
+export function buildPermitSearchText(record: FloridaZipRecord): string {
   const zipStr = formatZipCode(record.zip).toLowerCase();
   const cityStr = (record.City || '').toLowerCase();
   const countyStr = (record.County || '').toLowerCase();
@@ -60,8 +56,16 @@ export function matchesPermitSearch(record: FloridaZipRecord, query: string): bo
     ? `bcegs ${ratings.bcegs.personal} ${ratings.bcegs.commercial} ${ratings.bcegs.year}`
     : '';
 
-  const searchableText = `${zipStr} ${cityStr} ${countyStr} ${stateStr} terrain ${terrainStr} ppc ${ppcStr} ${windZoneStr} csp ${cspStr} ${bcegsStr}`;
+  return `${zipStr} ${cityStr} ${countyStr} ${stateStr} terrain ${terrainStr} ppc ${ppcStr} ${windZoneStr} csp ${cspStr} ${bcegsStr}`;
+}
 
+/**
+ * Multi-field search matching against ZIP, City, County, Terrain, and Rating Classifications (PPC, Wind Zone, BCEGS, CSP)
+ */
+export function matchesPermitSearch(record: FloridaZipRecord, query: string): boolean {
+  if (!query) return true;
+  const rawTerms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const searchableText = buildPermitSearchText(record);
   return rawTerms.every((term) => searchableText.includes(term));
 }
 
@@ -146,10 +150,7 @@ export function deduplicatePermitRecords(records: FloridaZipRecord[]): FloridaZi
     // (such as Lutz in Hillsborough vs. Pasco) to coexist without key conflicts
     const uniqueKey = recId || `${zipStr}__${cityStr}__${countyStr}`;
 
-    let paLink = rec.PAlink ? rec.PAlink.trim() : null;
-    if (countyStr === 'MARION' && (!paLink || paLink === 'https://www.pa.marion.fl.us/' || paLink === 'https://www.pa.marion.fl.us' || paLink === 'http://www.pa.marion.fl.us/')) {
-      paLink = 'https://www.pa.marion.fl.us/PropertySearch.aspx';
-    }
+    const paLink = rec.PAlink ? rec.PAlink.trim() : null;
 
     const existing = recordMap.get(uniqueKey);
     if (!existing) {
@@ -166,24 +167,19 @@ export function deduplicatePermitRecords(records: FloridaZipRecord[]): FloridaZi
         Terrain: rec.Terrain ? rec.Terrain.trim().toUpperCase() : undefined
       });
     } else {
-      let finalPaLink = paLink || existing.PAlink;
-      if ((existing.County === 'MARION' || countyStr === 'MARION') &&
-          (!finalPaLink || finalPaLink === 'https://www.pa.marion.fl.us/' || finalPaLink === 'https://www.pa.marion.fl.us' || finalPaLink === 'http://www.pa.marion.fl.us/')) {
-        finalPaLink = 'https://www.pa.marion.fl.us/PropertySearch.aspx';
-      }
-
       // Merge best available fields
       const merged: FloridaZipRecord = {
         ...existing,
         City: existing.City || (rec.City || '').trim(),
         County: existing.County || (rec.County || '').trim().toUpperCase(),
-        PAlink: finalPaLink,
+        PAlink: paLink || existing.PAlink,
         PermitByCounty: rec.PermitByCounty && rec.PermitByCounty.trim() ? rec.PermitByCounty.trim() : existing.PermitByCounty,
         PermitByCity: rec.PermitByCity && rec.PermitByCity.trim() ? rec.PermitByCity.trim() : existing.PermitByCity,
         lat: rec.lat ?? existing.lat,
         long: rec.long ?? existing.long,
         Terrain: rec.Terrain ? rec.Terrain.trim().toUpperCase() : existing.Terrain,
-        LastUpdated: rec.LastUpdated || existing.LastUpdated
+        LastUpdated: rec.LastUpdated || existing.LastUpdated,
+        LastUpdatedBy: rec.LastUpdatedBy || existing.LastUpdatedBy
       };
       recordMap.set(uniqueKey, merged);
     }

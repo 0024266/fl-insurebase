@@ -22,6 +22,7 @@ import {
   parseCarrierNotesLines
 } from '../utils/carrierFormatters';
 import { HighlightedText } from '../utils/formatters';
+import { LastUpdatedBadge } from './LastUpdatedBadge';
 
 interface CarrierCardProps {
   record: CarrierRecord;
@@ -131,7 +132,7 @@ export function renderLobBadges(record: CarrierRecord) {
   );
 }
 
-export function CarrierCard({
+export const CarrierCard = React.memo(function CarrierCard({
   record,
   isSelected,
   searchQuery,
@@ -323,114 +324,124 @@ export function CarrierCard({
         )}
       </div>
 
-      {/* Desk-Priority Action Buttons Footer */}
+      {/* Desk-Priority Action Buttons Footer + Bottom-Right Metadata */}
       <div
-        className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5"
+        className="pt-2.5 border-t border-slate-100 flex flex-col gap-2"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* 1. Prominent Primary Make Payment Button */}
-        {paymentUrl ? (
-          <a
-            href={paymentUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="py-1 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white border border-sky-700/80 text-xs font-semibold inline-flex items-center gap-1 shadow-2xs transition-colors"
-            title={`Make a payment for ${record.Carrier}`}
-          >
-            <CreditCard className="w-3.5 h-3.5" />
-            <span>Make Payment</span>
-            <ExternalLink className="w-2.5 h-2.5 opacity-80" />
-          </a>
-        ) : (
-          <span className="text-[11px] text-slate-400 py-1 px-2 border border-slate-200/70 rounded-lg bg-slate-50/70">
-            No Payment Link
-          </span>
-        )}
-
-        {/* 2. Secondary Agent Portal Button */}
-        {agentPortalUrl ? (
-          <a
-            href={agentPortalUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="py-1 px-2.5 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200/90 text-xs font-semibold inline-flex items-center gap-1 shadow-2xs transition-colors"
-            title={`Open Agent Portal for ${record.Carrier}`}
-          >
-            <KeyRound className="w-3 h-3 text-sky-700" />
-            <span>Agent Portal</span>
-            <ExternalLink className="w-2.5 h-2.5 opacity-70" />
-          </a>
-        ) : null}
-
-        {/* 3. Public Website Link */}
-        {publicWebUrl ? (
-          <a
-            href={publicWebUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="py-1 px-2 rounded-lg bg-white hover:bg-slate-50 text-slate-600 border border-slate-200/90 text-xs font-medium inline-flex items-center gap-1 transition-colors"
-            title={`Public Website: ${publicWebUrl}`}
-          >
-            <Globe className="w-3 h-3 text-slate-500" />
-            <span>Website</span>
-          </a>
-        ) : null}
-
-        {/* 4. Quick View & Admin Actions */}
-        <div className="ml-auto flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => onSelect(record.id)}
-            className="py-1 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 text-slate-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
-          >
-            <Eye className="w-3.5 h-3.5 text-slate-600" />
-            <span>Quick View</span>
-          </button>
-
-          {isAdmin && (
-            <>
-              {onEdit && (
-                <button
-                  type="button"
-                  onClick={() => onEdit(record)}
-                  className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-50 cursor-pointer transition-colors"
-                  title="Edit Carrier"
-                >
-                  <Edit2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {onDuplicate && (
-                <button
-                  type="button"
-                  onClick={() => onDuplicate(record)}
-                  className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer transition-colors"
-                  title="Duplicate & Edit Carrier"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {onDelete && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        `Are you sure you want to delete carrier "${record.Carrier}"?`
-                      )
-                    ) {
-                      onDelete(record.id);
-                    }
-                  }}
-                  className="p-1.5 rounded-lg text-rose-700 hover:bg-rose-50 cursor-pointer transition-colors"
-                  title="Delete Carrier"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* 1. Prominent Primary Make Payment Button */}
+          {paymentUrl ? (
+            <a
+              href={paymentUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="py-1 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white border border-sky-700/80 text-xs font-semibold inline-flex items-center gap-1 shadow-2xs transition-colors"
+              title={`Make a payment for ${record.Carrier}`}
+            >
+              <CreditCard className="w-3.5 h-3.5" />
+              <span>Make Payment</span>
+              <ExternalLink className="w-2.5 h-2.5 opacity-80" />
+            </a>
+          ) : (
+            <span className="text-[11px] text-slate-400 py-1 px-2 border border-slate-200/70 rounded-lg bg-slate-50/70">
+              No Payment Link
+            </span>
           )}
+
+          {/* 2. Secondary Agent Portal Button */}
+          {agentPortalUrl ? (
+            <a
+              href={agentPortalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="py-1 px-2.5 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200/90 text-xs font-semibold inline-flex items-center gap-1 shadow-2xs transition-colors"
+              title={`Open Agent Portal for ${record.Carrier}`}
+            >
+              <KeyRound className="w-3 h-3 text-sky-700" />
+              <span>Agent Portal</span>
+              <ExternalLink className="w-2.5 h-2.5 opacity-70" />
+            </a>
+          ) : null}
+
+          {/* 3. Public Website Link */}
+          {publicWebUrl ? (
+            <a
+              href={publicWebUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="py-1 px-2 rounded-lg bg-white hover:bg-slate-50 text-slate-600 border border-slate-200/90 text-xs font-medium inline-flex items-center gap-1 transition-colors"
+              title={`Public Website: ${publicWebUrl}`}
+            >
+              <Globe className="w-3 h-3 text-slate-500" />
+              <span>Website</span>
+            </a>
+          ) : null}
+
+          {/* 4. Quick View & Admin Actions */}
+          <div className="ml-auto flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onSelect(record.id)}
+              className="py-1 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 text-slate-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              <Eye className="w-3.5 h-3.5 text-slate-600" />
+              <span>Quick View</span>
+            </button>
+
+            {isAdmin && (
+              <>
+                {onEdit && (
+                  <button
+                    type="button"
+                    onClick={() => onEdit(record)}
+                    className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-50 cursor-pointer transition-colors"
+                    title="Edit Carrier"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {onDuplicate && (
+                  <button
+                    type="button"
+                    onClick={() => onDuplicate(record)}
+                    className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer transition-colors"
+                    title="Duplicate & Edit Carrier"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {onDelete && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Are you sure you want to delete carrier "${record.Carrier}"?`
+                        )
+                      ) {
+                        onDelete(record.id);
+                      }
+                    }}
+                    className="p-1.5 rounded-lg text-rose-700 hover:bg-rose-50 cursor-pointer transition-colors"
+                    title="Delete Carrier"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="flex justify-end">
+          <LastUpdatedBadge
+            timestamp={record.LastUpdated}
+            updatedBy={record.LastUpdatedBy}
+            fallbackDate="2025-05-22"
+          />
         </div>
       </div>
     </div>
   );
-}
+});

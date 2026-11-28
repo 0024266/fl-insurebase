@@ -13,6 +13,7 @@ export interface FloridaZipRecord {
   long?: number;
   Terrain?: string;
   LastUpdated?: string;
+  LastUpdatedBy?: string;
 }
 
 export type DirectoryMode = 'mortgages' | 'property' | 'carriers' | 'disclaimer';

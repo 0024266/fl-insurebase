@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   FloridaZipRecord,
   PermitTerrainFilter,
@@ -6,10 +6,10 @@ import {
   PermitStats,
   BulkUpdateLinksOptions
 } from '../types/permits';
-import { INITIAL_FLORIDA_PERMIT_DATASET } from '../data/initialPermitRecords';
 import {
   getPermitRecordId,
   formatZipCode,
+  buildPermitSearchText,
   matchesPermitSearch,
   deduplicatePermitRecords,
   generatePermitObjectId
@@ -17,6 +17,7 @@ import {
 import { formatCurrentTimestamp } from '../utils/formatters';
 import {
   fetchDirectoryFromMongo,
+  invalidateDirectoryCache,
   syncCreatePermit,
   syncUpdatePermit,
   syncDeletePermit,
@@ -29,13 +30,22 @@ const PERMIT_STORAGE_KEY = 'agency_fl_permits_db';
 export function useFloridaPermits(
   addToast: (title: string, description?: string, type?: 'success' | 'info' | 'error') => void
 ) {
-  // Initialize with seed dataset while MongoDB loads
-  const [records, setRecords] = useState<FloridaZipRecord[]>(() =>
-    deduplicatePermitRecords(INITIAL_FLORIDA_PERMIT_DATASET)
-  );
+  const [records, setRecords] = useState<FloridaZipRecord[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Selected Record ID (defaults to empty so reload stays on list view)
-  const [selectedId, setSelectedId] = useState<string>('');
+  // Selected Record ID (initializes from URL /property/:id if deep-linked, else empty for list view)
+  const [selectedId, setSelectedId] = useState<string>(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const match = window.location.pathname.match(/^\/(?:property|permits|fl-property)\/([^/]+)/i);
+        if (match && match[1]) return decodeURIComponent(match[1]);
+      }
+    } catch {
+      // ignore
+    }
+    return '';
+  });
 
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -64,23 +74,49 @@ export function useFloridaPermits(
     setCurrentPage(1);
   }, [debouncedQuery, countyFilter, cityFilter, terrainFilter, hasCityPermitOnly, hasCountyPermitOnly, sortOption, pageSize]);
 
-  // Load records from shared MongoDB database on page load
+  const mountedRef = useRef(true);
+
+  const loadRecords = useCallback(async (forceRefresh = false) => {
+    setIsLoading(true);
+    setLoadError(null);
+    if (forceRefresh) {
+      invalidateDirectoryCache();
+    }
+    try {
+      const res = await fetchDirectoryFromMongo(forceRefresh);
+      if (!mountedRef.current) return;
+      if (res && res.source === 'mongodb' && Array.isArray(res.permits)) {
+        setRecords(deduplicatePermitRecords(res.permits));
+      } else {
+        setLoadError('Unable to load Florida property records from the database.');
+      }
+    } catch {
+      if (!mountedRef.current) return;
+      setLoadError('Unable to load Florida property records from the database.');
+    } finally {
+      if (mountedRef.current) {
+        setIsLoading(false);
+      }
+    }
+  }, []);
+
+  // Load records from MongoDB database on page load
   useEffect(() => {
-    let mounted = true;
+    mountedRef.current = true;
     try {
       localStorage.removeItem(PERMIT_STORAGE_KEY);
     } catch {
       // ignore
     }
-    fetchDirectoryFromMongo().then((res) => {
-      if (mounted && res && res.source === 'mongodb' && Array.isArray(res.permits) && res.permits.length > 0) {
-        setRecords(deduplicatePermitRecords(res.permits));
-      }
-    });
+    loadRecords(false);
     return () => {
-      mounted = false;
+      mountedRef.current = false;
     };
-  }, []);
+  }, [loadRecords]);
+
+  const refreshRecords = useCallback(() => {
+    loadRecords(true);
+  }, [loadRecords]);
 
   // Unique list of Florida Counties for the dropdown
   const uniqueCounties = useMemo(() => {
@@ -131,13 +167,33 @@ export function useFloridaPermits(
     }
   }, [records, cityFilter]);
 
+  // Precomputed lowercase search index (includes ISO PPC / Wind Zone / BCEGS / CSP ratings)
+  const searchIndexMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const record of records) {
+      map.set(getPermitRecordId(record), buildPermitSearchText(record));
+    }
+    return map;
+  }, [records]);
+
   // Filter and Sort records
   const filteredRecords = useMemo(() => {
+    const searchTokens = debouncedQuery
+      ? debouncedQuery.toLowerCase().trim().split(/\s+/).filter(Boolean)
+      : [];
+
     return records
       .filter(record => {
-        // Multi-term search
-        if (debouncedQuery && !matchesPermitSearch(record, debouncedQuery)) {
-          return false;
+        // Multi-term search using precomputed index
+        if (searchTokens.length > 0) {
+          const indexed = searchIndexMap.get(getPermitRecordId(record));
+          if (indexed) {
+            for (let i = 0; i < searchTokens.length; i++) {
+              if (!indexed.includes(searchTokens[i])) return false;
+            }
+          } else if (!matchesPermitSearch(record, debouncedQuery)) {
+            return false;
+          }
         }
 
         // County filter
@@ -190,7 +246,7 @@ export function useFloridaPermits(
         if (sortOption === 'county_desc') return countyB.localeCompare(countyA) || zipA - zipB;
         return 0;
       });
-  }, [records, debouncedQuery, countyFilter, cityFilter, terrainFilter, hasCityPermitOnly, hasCountyPermitOnly, sortOption]);
+  }, [records, searchIndexMap, debouncedQuery, countyFilter, cityFilter, terrainFilter, hasCityPermitOnly, hasCountyPermitOnly, sortOption]);
 
   // Pagination calculation
   const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
@@ -235,6 +291,7 @@ export function useFloridaPermits(
   // CRUD: Create
   const createRecord = useCallback((newRecordData: Omit<FloridaZipRecord, '_id'>) => {
     const newId = generatePermitObjectId();
+    const previousSelectedId = selectedId;
     const newRecord: FloridaZipRecord = {
       ...newRecordData,
       _id: { $oid: newId },
@@ -242,7 +299,8 @@ export function useFloridaPermits(
       City: (newRecordData.City || '').trim(),
       County: (newRecordData.County || '').trim().toUpperCase(),
       State: (newRecordData.State || 'FL').trim().toUpperCase(),
-      LastUpdated: formatCurrentTimestamp()
+      LastUpdated: formatCurrentTimestamp(),
+      LastUpdatedBy: newRecordData.LastUpdatedBy || 'Admin'
     };
 
     setRecords(prev => [newRecord, ...prev]);
@@ -251,11 +309,13 @@ export function useFloridaPermits(
       if (ok) {
         addToast('Permit Record Created', `ZIP ${newRecord.zip} (${newRecord.City}) added and synced to MongoDB.`, 'success');
       } else {
-        addToast('Database Sync Error', `Could not save ZIP ${newRecord.zip} to MongoDB. Verify your Admin session.`, 'error');
+        setRecords(prev => prev.filter(item => getPermitRecordId(item) !== newId));
+        setSelectedId(previousSelectedId);
+        addToast('Database Sync Error', `Could not save ZIP ${newRecord.zip} to MongoDB. Changes were reverted.`, 'error');
       }
     });
     return newId;
-  }, [addToast]);
+  }, [selectedId, addToast]);
 
   // CRUD: Update
   const updateRecord = useCallback((id: string, updatedFields: Partial<FloridaZipRecord>) => {
@@ -268,7 +328,8 @@ export function useFloridaPermits(
       zip: updatedFields.zip !== undefined ? formatZipCode(updatedFields.zip) : existing.zip,
       City: updatedFields.City !== undefined ? updatedFields.City.trim() : existing.City,
       County: updatedFields.County !== undefined ? updatedFields.County.trim().toUpperCase() : existing.County,
-      LastUpdated: formatCurrentTimestamp()
+      LastUpdated: formatCurrentTimestamp(),
+      LastUpdatedBy: updatedFields.LastUpdatedBy || 'Admin'
     };
 
     setRecords(prev =>
@@ -279,13 +340,31 @@ export function useFloridaPermits(
       if (ok) {
         addToast('Permit Record Updated', 'Changes saved and synced to MongoDB.', 'success');
       } else {
-        addToast('Database Sync Error', 'Could not save permit changes to MongoDB. Verify your Admin session.', 'error');
+        setRecords(prev =>
+          prev.map(item => (getPermitRecordId(item) === id ? existing : item))
+        );
+        addToast('Database Sync Error', 'Could not save permit changes to MongoDB. Changes were reverted.', 'error');
       }
     });
   }, [records, addToast]);
 
+  // Local upsert for already-approved records saved via /api/pending-changes/:id/approve
+  const applyApprovedRecord = useCallback((approvedRecord: FloridaZipRecord) => {
+    const targetId = getPermitRecordId(approvedRecord);
+    if (!targetId) return;
+    setRecords(prev => {
+      const exists = prev.some(item => getPermitRecordId(item) === targetId);
+      if (exists) {
+        return prev.map(item => (getPermitRecordId(item) === targetId ? { ...item, ...approvedRecord } : item));
+      }
+      return [approvedRecord, ...prev];
+    });
+  }, []);
+
   // CRUD: Delete
   const deleteRecord = useCallback((id: string) => {
+    const previousRecords = records;
+    const previousSelectedId = selectedId;
     const itemToDelete = records.find(r => getPermitRecordId(r) === id);
     setRecords(prev => {
       const remaining = prev.filter(r => getPermitRecordId(r) !== id);
@@ -298,7 +377,9 @@ export function useFloridaPermits(
       if (ok) {
         addToast('Record Deleted', `ZIP ${itemToDelete?.zip || ''} removed from MongoDB.`, 'info');
       } else {
-        addToast('Database Sync Error', 'Could not delete permit record from MongoDB. Verify your Admin session.', 'error');
+        setRecords(previousRecords);
+        setSelectedId(previousSelectedId);
+        addToast('Database Sync Error', 'Could not delete permit record from MongoDB. Changes were reverted.', 'error');
       }
     });
   }, [records, selectedId, addToast]);
@@ -403,13 +484,15 @@ export function useFloridaPermits(
             PAlink: paLink,
             PermitByCounty: countyPermit,
             PermitByCity: cityPermit,
-            LastUpdated: formatCurrentTimestamp()
+            LastUpdated: formatCurrentTimestamp(),
+            LastUpdatedBy: 'Admin'
           };
         }
 
         return rec;
       });
 
+      const previousRecords = records;
       setRecords(nextRecords);
 
       syncBulkUpdatePermits(options).then((ok) => {
@@ -420,9 +503,10 @@ export function useFloridaPermits(
             'success'
           );
         } else {
+          setRecords(previousRecords);
           addToast(
             'Database Sync Error',
-            'Could not save bulk link updates to MongoDB. Verify your Admin session.',
+            'Could not save bulk link updates to MongoDB. Changes were reverted.',
             'error'
           );
         }
@@ -448,30 +532,6 @@ export function useFloridaPermits(
     }
     addToast('View Refreshed', 'Search query and filters cleared.', 'info');
   }, [records, addToast]);
-
-  // Reset to default dataset (admin only with confirmation)
-  const resetToFactoryDefault = useCallback(() => {
-    const sanitized = deduplicatePermitRecords(INITIAL_FLORIDA_PERMIT_DATASET);
-    setRecords(sanitized);
-    if (sanitized.length > 0) {
-      setSelectedId(getPermitRecordId(sanitized[0]));
-    }
-    setSearchQuery('');
-    setCountyFilter('ALL');
-    setCityFilter('ALL');
-    setTerrainFilter('all');
-    setHasCityPermitOnly(false);
-    setHasCountyPermitOnly(false);
-    setSortOption('zip_asc');
-    setCurrentPage(1);
-    syncBatchPermits(sanitized, 'replace').then((ok) => {
-      if (ok) {
-        addToast('Database Reset', `Reverted and synced ${sanitized.length} default Florida ZIP records to MongoDB.`, 'info');
-      } else {
-        addToast('Database Sync Error', 'Could not sync factory reset to MongoDB. Verify your Admin session.', 'error');
-      }
-    });
-  }, [addToast]);
 
   // Export Data (JSON or CSV)
   const exportData = useCallback((format: 'json' | 'csv') => {
@@ -522,6 +582,9 @@ export function useFloridaPermits(
 
     const sanitized = deduplicatePermitRecords(valid);
 
+    const previousRecords = records;
+    const previousSelectedId = selectedId;
+
     if (mode === 'replace') {
       setRecords(sanitized);
       if (sanitized.length > 0) {
@@ -532,7 +595,9 @@ export function useFloridaPermits(
         if (ok) {
           addToast('Import Successful', `Replaced and synced permit directory with ${sanitized.length} records to MongoDB.`, 'success');
         } else {
-          addToast('Database Sync Error', 'Imported locally, but failed to sync to MongoDB.', 'error');
+          setRecords(previousRecords);
+          setSelectedId(previousSelectedId);
+          addToast('Database Sync Error', 'Changes were reverted because MongoDB sync failed.', 'error');
         }
       });
     } else {
@@ -543,14 +608,18 @@ export function useFloridaPermits(
         if (ok) {
           addToast('Import Successful', `Merged and synced ${sanitized.length} records to MongoDB (Total now: ${merged.length}).`, 'success');
         } else {
-          addToast('Database Sync Error', 'Merged locally, but failed to sync to MongoDB.', 'error');
+          setRecords(previousRecords);
+          addToast('Database Sync Error', 'Changes were reverted because MongoDB sync failed.', 'error');
         }
       });
     }
-  }, [records, addToast]);
+  }, [records, selectedId, addToast]);
 
   return {
     records,
+    isLoading,
+    loadError,
+    refreshRecords,
     filteredRecords,
     paginatedRecords,
     selectedId,
@@ -582,11 +651,10 @@ export function useFloridaPermits(
     stats,
     createRecord,
     updateRecord,
+    applyApprovedRecord,
     bulkUpdateLinks,
     deleteRecord,
     resetFilters,
-    resetToFactoryDefault,
-    resetToDefault: resetToFactoryDefault,
     exportData,
     importRecords
   };

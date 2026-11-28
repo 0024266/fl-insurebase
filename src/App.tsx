@@ -1,33 +1,13 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
 import { useMortgages } from './hooks/useMortgages';
 import { useFloridaPermits } from './hooks/useFloridaPermits';
 import { useCarriers } from './hooks/useCarriers';
 import { Header } from './components/Header';
-import { SearchFilterBar } from './components/SearchFilterBar';
-import { MortgageList } from './components/MortgageList';
-import { MortgageDetail } from './components/MortgageDetail';
-import { MortgageFormModal } from './components/MortgageFormModal';
-import { PermitFilterBar } from './components/PermitFilterBar';
-import { PermitList } from './components/PermitList';
-import { PermitDetail } from './components/PermitDetail';
-import { PermitFormModal } from './components/PermitFormModal';
-import { PermitImportModal } from './components/PermitImportModal';
-import { CarrierFilterBar } from './components/CarrierFilterBar';
-import { CarrierList } from './components/CarrierList';
-import { CarrierDetailModal } from './components/CarrierDetailModal';
-import { CarrierFormModal } from './components/CarrierFormModal';
-import { DeleteConfirmModal } from './components/DeleteConfirmModal';
-import { ImportModal } from './components/ImportModal';
-import { AdminLoginModal } from './components/AdminLoginModal';
-import { ShortcutsModal } from './components/ShortcutsModal';
-import { DisclaimerView } from './components/DisclaimerView';
-import { BulkLinkModal } from './components/BulkLinkModal';
 import { ToastContainer } from './components/Toast';
-import { QuickViewModal } from './components/QuickViewModal';
-import { PolicyEmailModal } from './components/PolicyEmailModal';
-import { FeedbackModal, SubmissionType } from './components/FeedbackModal';
+import type { SubmissionType } from './components/FeedbackModal';
 import { MortgageRecord } from './types/mortgage';
 import { CarrierRecord } from './types/carrier';
+import { MissingMortgageField } from './types/pendingChange';
 import {
   FloridaZipRecord,
   DirectoryMode,
@@ -41,8 +21,98 @@ import { parseUrlHash, syncUrlHash, getShareableUrl } from './utils/urlState';
 import { updateDynamicSeo } from './utils/seo';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { PreferencesProvider, usePreferences } from './context/PreferencesContext';
-import { logoutAdminSession } from './utils/api';
-import { ShieldCheck, LogOut, Link as LinkIcon, Building2, MapPin, Shield } from 'lucide-react';
+import { logoutAdminSession, fetchPendingChanges } from './utils/api';
+import { ShieldCheck, LogOut, Link as LinkIcon, Building2, MapPin, Shield, Clock } from 'lucide-react';
+
+// Lazy-loaded Mortgage Directory Components
+const SearchFilterBar = lazy(() =>
+  import('./components/SearchFilterBar').then((m) => ({ default: m.SearchFilterBar }))
+);
+const MortgageList = lazy(() =>
+  import('./components/MortgageList').then((m) => ({ default: m.MortgageList }))
+);
+const MortgageDetail = lazy(() =>
+  import('./components/MortgageDetail').then((m) => ({ default: m.MortgageDetail }))
+);
+const MortgageFormModal = lazy(() =>
+  import('./components/MortgageFormModal').then((m) => ({ default: m.MortgageFormModal }))
+);
+
+// Lazy-loaded Florida Property & Permit Directory Components
+const PermitFilterBar = lazy(() =>
+  import('./components/PermitFilterBar').then((m) => ({ default: m.PermitFilterBar }))
+);
+const PermitList = lazy(() =>
+  import('./components/PermitList').then((m) => ({ default: m.PermitList }))
+);
+const PermitDetail = lazy(() =>
+  import('./components/PermitDetail').then((m) => ({ default: m.PermitDetail }))
+);
+const PermitFormModal = lazy(() =>
+  import('./components/PermitFormModal').then((m) => ({ default: m.PermitFormModal }))
+);
+const PermitImportModal = lazy(() =>
+  import('./components/PermitImportModal').then((m) => ({ default: m.PermitImportModal }))
+);
+const BulkLinkModal = lazy(() =>
+  import('./components/BulkLinkModal').then((m) => ({ default: m.BulkLinkModal }))
+);
+
+// Lazy-loaded Carrier Shortcuts Directory Components
+const CarrierFilterBar = lazy(() =>
+  import('./components/CarrierFilterBar').then((m) => ({ default: m.CarrierFilterBar }))
+);
+const CarrierList = lazy(() =>
+  import('./components/CarrierList').then((m) => ({ default: m.CarrierList }))
+);
+const CarrierDetailModal = lazy(() =>
+  import('./components/CarrierDetailModal').then((m) => ({ default: m.CarrierDetailModal }))
+);
+const CarrierFormModal = lazy(() =>
+  import('./components/CarrierFormModal').then((m) => ({ default: m.CarrierFormModal }))
+);
+
+// Lazy-loaded Secondary Views & Shared Modals
+const DisclaimerView = lazy(() =>
+  import('./components/DisclaimerView').then((m) => ({ default: m.DisclaimerView }))
+);
+const QuickViewModal = lazy(() =>
+  import('./components/QuickViewModal').then((m) => ({ default: m.QuickViewModal }))
+);
+const PolicyEmailModal = lazy(() =>
+  import('./components/PolicyEmailModal').then((m) => ({ default: m.PolicyEmailModal }))
+);
+const FeedbackModal = lazy(() =>
+  import('./components/FeedbackModal').then((m) => ({ default: m.FeedbackModal }))
+);
+const AdminLoginModal = lazy(() =>
+  import('./components/AdminLoginModal').then((m) => ({ default: m.AdminLoginModal }))
+);
+const ShortcutsModal = lazy(() =>
+  import('./components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
+);
+const ImportModal = lazy(() =>
+  import('./components/ImportModal').then((m) => ({ default: m.ImportModal }))
+);
+const DeleteConfirmModal = lazy(() =>
+  import('./components/DeleteConfirmModal').then((m) => ({ default: m.DeleteConfirmModal }))
+);
+const AdminApprovalQueueModal = lazy(() =>
+  import('./components/AdminApprovalQueueModal').then((m) => ({ default: m.AdminApprovalQueueModal }))
+);
+
+function DirectoryLoadingFallback() {
+  return (
+    <div
+      className="w-full py-10 flex flex-col items-center justify-center gap-3 text-slate-500"
+      role="status"
+      aria-live="polite"
+    >
+      <div className="w-7 h-7 rounded-full border-2 border-slate-200 border-t-sky-600 animate-spin" />
+      <span className="text-xs font-medium text-slate-600">Loading directory view...</span>
+    </div>
+  );
+}
 
 function DirectoryApp() {
   const { t, language, setLanguage, isSpanish } = useLanguage();
@@ -78,21 +148,18 @@ function DirectoryApp() {
     return 'mortgages';
   });
 
-  // Dynamic SEO, Meta Tags, Canonical Link, Robots Meta, & Schema.org JSON-LD structured data update
-  useEffect(() => {
-    updateDynamicSeo(
-      activeTab,
-      activeTab === 'mortgages' ? mortgage.selectedRecord : null,
-      activeTab === 'property' ? permit.selectedRecord : null
-    );
-  }, [
-    activeTab,
-    mortgage.selectedRecord,
-    permit.selectedRecord
-  ]);
-
   // Operational Mode: Public (Read-Only) vs Admin (Protected Backend Management, held in memory)
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [isApprovalQueueOpen, setIsApprovalQueueOpen] = useState(false);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+
+  useEffect(() => {
+    if (isAdmin) {
+      fetchPendingChanges({ status: 'pending', entityType: 'all' })
+        .then((items) => setPendingApprovalsCount(items.length))
+        .catch(() => {});
+    }
+  }, [isAdmin]);
 
   // Modal States
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
@@ -120,8 +187,61 @@ function DirectoryApp() {
   const [bulkInitialCity, setBulkInitialCity] = useState('');
   const [bulkInitialCounty, setBulkInitialCounty] = useState('');
 
-  // In-page QuickView Details Modal state
-  const [isQuickViewOpen, setIsQuickViewOpen] = useState(false);
+  // In-page QuickView Details Modal state (auto-opens when deep-linking to /mortgages/:id or /property/:id)
+  const [isQuickViewOpen, setIsQuickViewOpen] = useState<boolean>(() => {
+    try {
+      const urlState = parseUrlHash();
+      return Boolean(urlState.id);
+    } catch {
+      return false;
+    }
+  });
+
+  // Dynamic SEO, Meta Tags, Canonical Link, Robots Meta, & Schema.org JSON-LD structured data update
+  useEffect(() => {
+    const fallbackOptions =
+      activeTab === 'mortgages'
+        ? {
+            recordCount: mortgage.stats.total,
+            searchQuery: mortgage.debouncedQuery
+          }
+        : activeTab === 'property'
+        ? {
+            recordCount: permit.stats.total,
+            searchQuery: permit.debouncedQuery,
+            filterContext: permit.countyFilter !== 'ALL' ? permit.countyFilter : undefined
+          }
+        : activeTab === 'carriers'
+        ? {
+            recordCount: carrier.stats.total,
+            searchQuery: carrier.searchQuery,
+            filterContext: carrier.lobFilter !== 'all' ? carrier.lobFilter : undefined
+          }
+        : undefined;
+
+    updateDynamicSeo(
+      activeTab,
+      activeTab === 'mortgages' && isQuickViewOpen ? mortgage.selectedRecord : null,
+      activeTab === 'property' && isQuickViewOpen ? permit.selectedRecord : null,
+      activeTab === 'mortgages' ? mortgage.filteredRecords : undefined,
+      fallbackOptions
+    );
+  }, [
+    activeTab,
+    mortgage.selectedRecord,
+    mortgage.stats.total,
+    mortgage.debouncedQuery,
+    permit.selectedRecord,
+    permit.stats.total,
+    permit.debouncedQuery,
+    permit.countyFilter,
+    carrier.selectedRecord,
+    carrier.stats.total,
+    carrier.searchQuery,
+    carrier.lobFilter,
+    mortgage.filteredRecords,
+    isQuickViewOpen
+  ]);
 
   // Policy Document Email Modal state
   const [isEmailModalOpen, setIsEmailModalOpen] = useState(false);
@@ -129,23 +249,32 @@ function DirectoryApp() {
 
   // User Suggestion / Correction Feedback Modal state (Direct to Directory Admin)
   const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState(false);
-  const [feedbackInitialType, setFeedbackInitialType] = useState<SubmissionType>('correct_mortgage');
+  const [feedbackInitialType, setFeedbackInitialType] = useState<SubmissionType>('update_mortgagee');
   const [feedbackInitialEntity, setFeedbackInitialEntity] = useState<string>('');
   const [feedbackInitialDetails, setFeedbackInitialDetails] = useState<string>('');
   const [feedbackInitialRecordId, setFeedbackInitialRecordId] = useState<string>('');
+  const [feedbackInitialMortgageRecord, setFeedbackInitialMortgageRecord] = useState<MortgageRecord | null>(null);
+  const [feedbackInitialPermitRecord, setFeedbackInitialPermitRecord] = useState<FloridaZipRecord | null>(null);
+  const [feedbackInitialTargetField, setFeedbackInitialTargetField] = useState<MissingMortgageField | undefined>(undefined);
 
   const handleOpenFeedback = (
     type?: SubmissionType,
     entityName: string = '',
     details: string = '',
-    recordId: string = ''
+    recordId: string = '',
+    mortgageRecord: MortgageRecord | null = null,
+    permitRecord: FloridaZipRecord | null = null,
+    targetField?: MissingMortgageField
   ) => {
     const resolvedType: SubmissionType =
-      type || (activeTab === 'property' ? 'correct_permit' : 'correct_mortgage');
+      type || (activeTab === 'property' ? 'update_permit' : 'update_mortgagee');
     setFeedbackInitialType(resolvedType);
     setFeedbackInitialEntity(entityName);
     setFeedbackInitialDetails(details);
     setFeedbackInitialRecordId(recordId);
+    setFeedbackInitialMortgageRecord(mortgageRecord);
+    setFeedbackInitialPermitRecord(permitRecord);
+    setFeedbackInitialTargetField(targetField);
     setIsFeedbackModalOpen(true);
   };
 
@@ -201,7 +330,7 @@ function DirectoryApp() {
           }
         }
       }
-      if (urlState.view === 'detail' && urlState.id) {
+      if (urlState.id) {
         setIsQuickViewOpen(true);
       } else {
         setIsQuickViewOpen(false);
@@ -211,19 +340,24 @@ function DirectoryApp() {
     handleHashChange();
 
     window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
+    window.addEventListener('popstate', handleHashChange);
+    return () => {
+      window.removeEventListener('hashchange', handleHashChange);
+      window.removeEventListener('popstate', handleHashChange);
+    };
   }, []);
 
   // Synchronize URL hash when tab, selected record ID, modal state, or search changes
   useEffect(() => {
-    const activeId =
-      activeTab === 'mortgages'
+    const activeId = isQuickViewOpen
+      ? activeTab === 'mortgages'
         ? mortgage.selectedId
         : activeTab === 'property'
         ? permit.selectedId
         : activeTab === 'carriers'
         ? carrier.selectedId
-        : undefined;
+        : undefined
+      : undefined;
 
     const currentQ =
       activeTab === 'mortgages'
@@ -341,37 +475,6 @@ function DirectoryApp() {
     }
   };
 
-  // Quick Copy Handler for Alt+C shortcut
-  const handleQuickCopyCurrent = () => {
-    if (activeTab === 'mortgages' && mortgage.selectedRecord) {
-      const clause = buildMortgageeClause(mortgage.selectedRecord);
-      navigator.clipboard.writeText(clause);
-      mortgage.addToast(
-        isSpanish ? 'Cláusula Copiada' : 'Mortgagee Clause Copied',
-        mortgage.selectedRecord.Name || 'Lender Clause',
-        'success'
-      );
-    } else if (activeTab === 'property' && permit.selectedRecord) {
-      const rec = permit.selectedRecord;
-      const summary = `${rec.City}, FL ${formatZipCode(rec.zip)} (${rec.County} County) | Appraiser: ${rec.PAlink || 'N/A'}`;
-      navigator.clipboard.writeText(summary);
-      mortgage.addToast(
-        isSpanish ? 'Registro de Jurisdicción Copiado' : 'Jurisdiction Record Copied',
-        summary,
-        'success'
-      );
-    } else if (activeTab === 'carriers' && carrier.selectedRecord) {
-      const rec = carrier.selectedRecord;
-      const summary = `${rec.Carrier} | Pay: ${rec.Payments || 'N/A'} | Service: ${rec.CustomerServicePhone || 'N/A'} | CC Fee: ${rec.CC_Fee || 'N/A'}`;
-      navigator.clipboard.writeText(summary);
-      mortgage.addToast(
-        isSpanish ? 'Aseguradora Copiada' : 'Carrier Summary Copied',
-        summary,
-        'success'
-      );
-    }
-  };
-
   // Tab switching with smooth cleanup
   const handleTabChange = (newTab: DirectoryMode) => {
     setActiveTab(newTab);
@@ -450,29 +553,6 @@ function DirectoryApp() {
       isSpanish ? 'Cambiado a modo de solo lectura pública' : 'Switched to Public Read-Only Search Directory',
       'info'
     );
-  };
-
-  const handleDownloadWordPressHtml = async () => {
-    try {
-      let response = await fetch('./standalone_index.html');
-      if (!response.ok) {
-        response = await fetch('./agency_directory_wordpress.html');
-      }
-      if (!response.ok) throw new Error('Export file not found');
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'index.html';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      mortgage.addToast('Download Started', 'Standalone index.html downloaded successfully!', 'success');
-    } catch (e) {
-      console.error(e);
-      mortgage.addToast('Export Error', 'Failed to download standalone export file.', 'error');
-    }
   };
 
   // --- Handlers for Mortgage Directory ---
@@ -837,7 +917,8 @@ function DirectoryApp() {
         onOpenImport={isAdmin ? handleHeaderOpenImport : undefined}
         onOpenBulkUpdate={isAdmin ? () => handleOpenBulkUpdate('city') : undefined}
         onExport={isAdmin ? handleHeaderExport : undefined}
-        onDownloadWordPressHtml={isAdmin ? handleDownloadWordPressHtml : undefined}
+        onOpenApprovalQueue={() => setIsApprovalQueueOpen(true)}
+        pendingApprovalsCount={pendingApprovalsCount}
       />
 
       {/* Admin Mode Active Banner Bar */}
@@ -890,6 +971,15 @@ function DirectoryApp() {
                 <span>{isSpanish ? 'Enlazar por Lotes' : 'Bulk Update Links'}</span>
               </button>
               <button
+                type="button"
+                onClick={() => setIsApprovalQueueOpen(true)}
+                className="app-btn bg-neutral-900/10 hover:bg-neutral-900/20 text-neutral-950 font-bold text-[11px] py-[2px] px-2.5 flex items-center gap-1 cursor-pointer border border-neutral-950/30 rounded-[2px]"
+                title="Review pending submissions and approve/reject changes"
+              >
+                <Clock className="w-3 h-3 text-neutral-950" />
+                <span>Approval Queue {pendingApprovalsCount > 0 ? `(${pendingApprovalsCount})` : ''}</span>
+              </button>
+              <button
                 onClick={handleExitAdmin}
                 className="app-btn bg-neutral-900 hover:bg-neutral-800 text-white font-bold text-[11px] py-[2px] px-2.5 flex items-center gap-1 cursor-pointer border border-neutral-950"
               >
@@ -903,163 +993,183 @@ function DirectoryApp() {
 
       {/* 3. Main Workspace Body Canvas */}
       <main className="flex-1 w-full max-w-full px-3 sm:px-5 lg:px-8 py-3 sm:py-4 flex flex-col min-w-0">
-        {activeTab === 'disclaimer' ? (
-          /* View 3: Dedicated Disclaimer View */
-          <DisclaimerView
-            onBackToMortgages={() => handleTabChange('mortgages')}
-            onBackToProperty={() => handleTabChange('property')}
-          />
-        ) : activeTab === 'mortgages' ? (
-          /* View 1: Mortgages / Loss Payee Directory */
-          <>
-            <h1 className="sr-only">
-              Mortgagee Clause Directory and Insurance Tracking Loss Payee Lookup
-            </h1>
-
-            {/* Search & Filter Bar (Clean search, preset chips, separate sort) */}
-            <SearchFilterBar
-              searchQuery={mortgage.searchQuery}
-              onSearchChange={mortgage.setSearchQuery}
-              categoryFilter={mortgage.categoryFilter}
-              onCategoryChange={mortgage.setCategoryFilter}
-              sortOption={mortgage.sortOption}
-              onSortChange={mortgage.setSortOption}
-              stats={mortgage.stats}
-              onOpenShortcuts={() => setIsShortcutsOpen(true)}
-              onDetectZip={handleDetectZipInMortgageSearch}
+        <Suspense fallback={<DirectoryLoadingFallback />}>
+          {activeTab === 'disclaimer' ? (
+            /* View 4: Dedicated Disclaimer View */
+            <DisclaimerView
+              onBackToMortgages={() => handleTabChange('mortgages')}
+              onBackToProperty={() => handleTabChange('property')}
             />
+          ) : activeTab === 'mortgages' ? (
+            /* View 1: Mortgages / Loss Payee Directory */
+            <>
+              <h1 className="sr-only">
+                Mortgagee Clause Directory and Insurance Tracking Loss Payee Lookup
+              </h1>
 
-            {/* Full-Width Master Data Grid Table */}
-            <div className="flex-1 w-full pb-6">
-              <MortgageList
-                records={mortgage.filteredRecords}
-                selectedId={mortgage.selectedId}
-                onSelect={handleSelectMortgageRecord}
+              {/* Search & Filter Bar (Clean search, preset chips, separate sort) */}
+              <SearchFilterBar
                 searchQuery={mortgage.searchQuery}
-                isAdmin={isAdmin}
-                onEdit={handleEditMortgageRecord}
-                onDuplicate={handleDuplicateMortgageRecord}
-                onDelete={handleDeleteMortgageTrigger}
-                onEmailDocs={handleOpenEmailModal}
-                onSuggestCorrection={(rec) =>
-                  handleOpenFeedback(
-                    'correct_mortgage',
-                    rec.Name || '',
-                    buildMortgageeClause(rec),
-                    getRecordId(rec)
-                  )
-                }
-                onQuickCopy={(clause) =>
-                  mortgage.addToast(
-                    isSpanish ? 'Cláusula Hipotecaria Copiada' : 'Mortgagee Clause Copied',
-                    clause.split('\n')[0],
-                    'success'
-                  )
-                }
+                onSearchChange={mortgage.setSearchQuery}
+                categoryFilter={mortgage.categoryFilter}
+                onCategoryChange={mortgage.setCategoryFilter}
+                sortOption={mortgage.sortOption}
+                onSortChange={mortgage.setSortOption}
+                stats={mortgage.stats}
+                onOpenShortcuts={() => setIsShortcutsOpen(true)}
+                onDetectZip={handleDetectZipInMortgageSearch}
               />
-            </div>
-          </>
-        ) : activeTab === 'carriers' ? (
-          /* View 3: Carrier Shortcuts Directory */
-          <>
-            <h1 className="sr-only">
-              Carrier Shortcuts Directory — Payments, Agent Portals, Claims & Customer Service
-            </h1>
 
-            <CarrierFilterBar
-              searchQuery={carrier.searchQuery}
-              onSearchChange={carrier.setSearchQuery}
-              lobFilter={carrier.lobFilter}
-              onLobChange={carrier.setLobFilter}
-              citizensTakeoutOnly={carrier.citizensTakeoutOnly}
-              onToggleCitizensTakeout={() =>
-                carrier.setCitizensTakeoutOnly((prev) => !prev)
-              }
-              noCcFeeOnly={carrier.noCcFeeOnly}
-              onToggleNoCcFee={() => carrier.setNoCcFeeOnly((prev) => !prev)}
-              sortOption={carrier.sortOption}
-              onSortChange={carrier.setSortOption}
-              stats={carrier.stats}
-              onResetFilters={carrier.resetFilters}
-              onAddNewCarrier={isAdmin ? handleAddNewCarrier : undefined}
-            />
+              {/* Full-Width Master Data Grid Table */}
+              <div className="flex-1 w-full pb-6">
+                <MortgageList
+                  records={mortgage.filteredRecords}
+                  totalCount={mortgage.stats.total}
+                  selectedId={mortgage.selectedId}
+                  onSelect={handleSelectMortgageRecord}
+                  searchQuery={mortgage.searchQuery}
+                  isAdmin={isAdmin}
+                  isLoading={mortgage.isLoading}
+                  loadError={mortgage.loadError}
+                  onRetry={mortgage.refreshRecords}
+                  onResetFilters={mortgage.resetFilters}
+                  onEdit={handleEditMortgageRecord}
+                  onDuplicate={handleDuplicateMortgageRecord}
+                  onDelete={handleDeleteMortgageTrigger}
+                  onEmailDocs={handleOpenEmailModal}
+                  onSuggestCorrection={(rec, targetField) =>
+                    handleOpenFeedback(
+                      'update_mortgagee',
+                      rec.Name || '',
+                      buildMortgageeClause(rec),
+                      getRecordId(rec),
+                      rec,
+                      null,
+                      targetField
+                    )
+                  }
+                  onQuickCopy={(clause) =>
+                    mortgage.addToast(
+                      isSpanish ? 'Cláusula Hipotecaria Copiada' : 'Mortgagee Clause Copied',
+                      clause.split('\n')[0],
+                      'success'
+                    )
+                  }
+                />
+              </div>
+            </>
+          ) : activeTab === 'carriers' ? (
+            /* View 3: Carrier Shortcuts Directory */
+            <>
+              <h1 className="sr-only">
+                Carrier Shortcuts Directory — Payments, Agent Portals, Claims & Customer Service
+              </h1>
 
-            <div className="flex-1 w-full pb-6">
-              <CarrierList
-                records={carrier.filteredRecords}
-                selectedId={carrier.selectedId}
-                onSelect={handleSelectCarrierRecord}
+              <CarrierFilterBar
                 searchQuery={carrier.searchQuery}
-                isAdmin={isAdmin}
-                onEdit={handleEditCarrierRecord}
-                onDuplicate={handleDuplicateCarrierRecord}
-                onDelete={(id) => carrier.deleteRecord(id)}
-                onToast={mortgage.addToast}
-              />
-            </div>
-          </>
-        ) : (
-          /* View 2: Florida Property Appraisers, Municipal Permits & Wind Hazards */
-          <>
-            <h1 className="sr-only">
-              Florida Municipal Building Permits, Property Appraisers & Wind Hazard Directory
-            </h1>
-
-            {/* Florida Search & Multi-Filter Bar */}
-            <PermitFilterBar
-              searchQuery={permit.searchQuery}
-              onSearchChange={permit.setSearchQuery}
-              countyFilter={permit.countyFilter}
-              onCountyChange={permit.setCountyFilter}
-              cityFilter={permit.cityFilter}
-              onCityChange={permit.setCityFilter}
-              availableCities={permit.availableCities}
-              uniqueCounties={permit.uniqueCounties}
-              terrainFilter={permit.terrainFilter}
-              onTerrainChange={permit.setTerrainFilter}
-              sortOption={permit.sortOption}
-              onSortChange={permit.setSortOption}
-              hasCityPermitOnly={permit.hasCityPermitOnly}
-              onToggleHasCityPermit={() => permit.setHasCityPermitOnly((prev) => !prev)}
-              hasCountyPermitOnly={permit.hasCountyPermitOnly}
-              onToggleHasCountyPermit={() => permit.setHasCountyPermitOnly((prev) => !prev)}
-              stats={permit.stats}
-              onDetectLender={handleDetectLenderInPermitSearch}
-              onAddNewJurisdiction={isAdmin ? handleAddNewPermit : undefined}
-              onOpenImport={isAdmin ? () => setIsPermitImportOpen(true) : undefined}
-              onOpenBulkUpdate={isAdmin ? () => handleOpenBulkUpdate('city') : undefined}
-            />
-
-            {/* Master Data Grid Table for Florida Jurisdictions */}
-            <div className="flex-1 w-full pb-6">
-              <PermitList
-                records={permit.paginatedRecords}
-                allFilteredCount={permit.stats.filteredCount}
-                selectedId={permit.selectedId}
-                onSelect={handleSelectPermitRecord}
-                searchQuery={permit.searchQuery}
-                isAdmin={isAdmin}
-                onEdit={handleEditPermitRecord}
-                onDuplicate={handleDuplicatePermitRecord}
-                onDelete={handleDeletePermitTrigger}
-                onQuickCopy={(formattedText) =>
-                  mortgage.addToast(
-                    isSpanish ? 'Enlace Copiado' : 'Link Copied',
-                    formattedText,
-                    'success'
-                  )
+                onSearchChange={carrier.setSearchQuery}
+                lobFilter={carrier.lobFilter}
+                onLobChange={carrier.setLobFilter}
+                citizensTakeoutOnly={carrier.citizensTakeoutOnly}
+                onToggleCitizensTakeout={() =>
+                  carrier.setCitizensTakeoutOnly((prev) => !prev)
                 }
-                pageSize={permit.pageSize}
-                onPageSizeChange={permit.setPageSize}
-                currentPage={permit.currentPage}
-                onPageChange={permit.setCurrentPage}
-                totalPages={permit.totalPages}
+                noCcFeeOnly={carrier.noCcFeeOnly}
+                onToggleNoCcFee={() => carrier.setNoCcFeeOnly((prev) => !prev)}
+                sortOption={carrier.sortOption}
+                onSortChange={carrier.setSortOption}
+                stats={carrier.stats}
+                onResetFilters={carrier.resetFilters}
+                onAddNewCarrier={isAdmin ? handleAddNewCarrier : undefined}
+              />
+
+              <div className="flex-1 w-full pb-6">
+                <CarrierList
+                  records={carrier.filteredRecords}
+                  totalCount={carrier.stats.total}
+                  selectedId={carrier.selectedId}
+                  onSelect={handleSelectCarrierRecord}
+                  searchQuery={carrier.searchQuery}
+                  isAdmin={isAdmin}
+                  isLoading={carrier.isLoading}
+                  loadError={carrier.loadError}
+                  onRetry={carrier.refreshRecords}
+                  onResetFilters={carrier.resetFilters}
+                  onEdit={handleEditCarrierRecord}
+                  onDuplicate={handleDuplicateCarrierRecord}
+                  onDelete={(id) => carrier.deleteRecord(id)}
+                  onToast={mortgage.addToast}
+                />
+              </div>
+            </>
+          ) : (
+            /* View 2: Florida Property Appraisers, Municipal Permits & Wind Hazards */
+            <>
+              <h1 className="sr-only">
+                Florida Municipal Building Permits, Property Appraisers & Wind Hazard Directory
+              </h1>
+
+              {/* Florida Search & Multi-Filter Bar */}
+              <PermitFilterBar
+                searchQuery={permit.searchQuery}
+                onSearchChange={permit.setSearchQuery}
                 countyFilter={permit.countyFilter}
                 onCountyChange={permit.setCountyFilter}
+                cityFilter={permit.cityFilter}
+                onCityChange={permit.setCityFilter}
+                availableCities={permit.availableCities}
+                uniqueCounties={permit.uniqueCounties}
+                terrainFilter={permit.terrainFilter}
+                onTerrainChange={permit.setTerrainFilter}
+                sortOption={permit.sortOption}
+                onSortChange={permit.setSortOption}
+                hasCityPermitOnly={permit.hasCityPermitOnly}
+                onToggleHasCityPermit={() => permit.setHasCityPermitOnly((prev) => !prev)}
+                hasCountyPermitOnly={permit.hasCountyPermitOnly}
+                onToggleHasCountyPermit={() => permit.setHasCountyPermitOnly((prev) => !prev)}
+                stats={permit.stats}
+                onDetectLender={handleDetectLenderInPermitSearch}
+                onAddNewJurisdiction={isAdmin ? handleAddNewPermit : undefined}
+                onOpenImport={isAdmin ? () => setIsPermitImportOpen(true) : undefined}
+                onOpenBulkUpdate={isAdmin ? () => handleOpenBulkUpdate('city') : undefined}
               />
-            </div>
-          </>
-        )}
+
+              {/* Master Data Grid Table for Florida Jurisdictions */}
+              <div className="flex-1 w-full pb-6">
+                <PermitList
+                  records={permit.paginatedRecords}
+                  allFilteredCount={permit.stats.filteredCount}
+                  totalCount={permit.stats.total}
+                  selectedId={permit.selectedId}
+                  onSelect={handleSelectPermitRecord}
+                  searchQuery={permit.searchQuery}
+                  isAdmin={isAdmin}
+                  isLoading={permit.isLoading}
+                  loadError={permit.loadError}
+                  onRetry={permit.refreshRecords}
+                  onResetFilters={permit.resetFilters}
+                  onEdit={handleEditPermitRecord}
+                  onDuplicate={handleDuplicatePermitRecord}
+                  onDelete={handleDeletePermitTrigger}
+                  onQuickCopy={(formattedText) =>
+                    mortgage.addToast(
+                      isSpanish ? 'Enlace Copiado' : 'Link Copied',
+                      formattedText,
+                      'success'
+                    )
+                  }
+                  pageSize={permit.pageSize}
+                  onPageSizeChange={permit.setPageSize}
+                  currentPage={permit.currentPage}
+                  onPageChange={permit.setCurrentPage}
+                  totalPages={permit.totalPages}
+                  countyFilter={permit.countyFilter}
+                  onCountyChange={permit.setCountyFilter}
+                />
+              </div>
+            </>
+          )}
+        </Suspense>
       </main>
 
       {/* 4. Clean Modern Workspace Footer with Legal Disclaimer Link */}
@@ -1117,320 +1227,365 @@ function DirectoryApp() {
         </div>
       </footer>
 
-      {/* --- In-Page QuickView Modal --- */}
-      {activeTab === 'mortgages' && (
-        <QuickViewModal
-          isOpen={isQuickViewOpen && Boolean(mortgage.selectedRecord)}
-          onClose={() => setIsQuickViewOpen(false)}
-          title={mortgage.selectedRecord?.Name || 'Mortgagee Account Details'}
-          subtitle={
-            mortgage.selectedRecord
-              ? [mortgage.selectedRecord.Address, mortgage.selectedRecord.City, mortgage.selectedRecord.State, mortgage.selectedRecord.ZIP]
-                  .filter(Boolean)
-                  .join(', ')
-              : undefined
-          }
-          badge={
-            mortgage.selectedRecord ? (
-              isLossPayee(mortgage.selectedRecord) ? (
-                <span className="text-[10px] bg-rose-500/30 text-rose-200 border border-rose-400/40 px-2 py-0.5 rounded font-bold font-sans">
-                  {isSpanish ? 'Beneficiario de Pérdida' : 'Loss Payee / Both'}
+      {/* --- Lazy-Loaded Detail & Management Modals --- */}
+      <Suspense fallback={null}>
+        {activeTab === 'mortgages' && isQuickViewOpen && Boolean(mortgage.selectedRecord) && (
+          <QuickViewModal
+            isOpen={isQuickViewOpen && Boolean(mortgage.selectedRecord)}
+            onClose={() => setIsQuickViewOpen(false)}
+            title={mortgage.selectedRecord?.Name || 'Mortgagee Account Details'}
+            subtitle={
+              mortgage.selectedRecord
+                ? [mortgage.selectedRecord.Address, mortgage.selectedRecord.City, mortgage.selectedRecord.State, mortgage.selectedRecord.ZIP]
+                    .filter(Boolean)
+                    .join(', ')
+                : undefined
+            }
+            badge={
+              mortgage.selectedRecord ? (
+                isLossPayee(mortgage.selectedRecord) ? (
+                  <span className="text-[10px] bg-rose-500/30 text-rose-200 border border-rose-400/40 px-2 py-0.5 rounded font-bold font-sans">
+                    {isSpanish ? 'Beneficiario de Pérdida' : 'Loss Payee / Both'}
+                  </span>
+                ) : (
+                  <span className="text-[10px] bg-sky-500/30 text-sky-200 border border-sky-400/40 px-2 py-0.5 rounded font-semibold font-sans">
+                    {isSpanish ? 'Acreedor Hipotecario' : 'Mortgagee'}
+                  </span>
+                )
+              ) : null
+            }
+            icon={<Building2 className="w-4 h-4" />}
+            hasPrev={hasPrevMortgage}
+            hasNext={hasNextMortgage}
+            currentIndex={currentMortgageIndex}
+            totalCount={mortgage.filteredRecords.length}
+            onPrev={() => {
+              if (hasPrevMortgage) {
+                const prevRec = mortgage.filteredRecords[currentMortgageIndex - 1];
+                if (prevRec) mortgage.setSelectedId(getRecordId(prevRec));
+              }
+            }}
+            onNext={() => {
+              if (hasNextMortgage) {
+                const nextRec = mortgage.filteredRecords[currentMortgageIndex + 1];
+                if (nextRec) mortgage.setSelectedId(getRecordId(nextRec));
+              }
+            }}
+          >
+            {mortgage.selectedRecord && (
+              <MortgageDetail
+                record={mortgage.selectedRecord}
+                isAdmin={isAdmin}
+                onEdit={(rec) => {
+                  setIsQuickViewOpen(false);
+                  handleEditMortgageRecord(rec);
+                }}
+                onDuplicate={(rec) => {
+                  setIsQuickViewOpen(false);
+                  handleDuplicateMortgageRecord(rec);
+                }}
+                onDelete={(id) => {
+                  setIsQuickViewOpen(false);
+                  handleDeleteMortgageTrigger(id);
+                }}
+                onEmailDocs={handleOpenEmailModal}
+                onSuggestCorrection={(rec, targetField) => {
+                  setIsQuickViewOpen(false);
+                  handleOpenFeedback(
+                    'update_mortgagee',
+                    rec.Name || '',
+                    `Email: ${rec.email || ''}\nPhone: ${rec.Telephone || ''}\nFAX: ${rec.FAX || ''}\nPortal: ${rec.Online || ''}`,
+                    getRecordId(rec),
+                    rec,
+                    null,
+                    targetField
+                  );
+                }}
+                onToast={mortgage.addToast}
+              />
+            )}
+          </QuickViewModal>
+        )}
+
+        {activeTab === 'property' && isQuickViewOpen && Boolean(permit.selectedRecord) && (
+          <QuickViewModal
+            isOpen={isQuickViewOpen && Boolean(permit.selectedRecord)}
+            onClose={() => setIsQuickViewOpen(false)}
+            title={
+              permit.selectedRecord
+                ? `${permit.selectedRecord.City}, FL ${formatZipCode(permit.selectedRecord.zip)}`
+                : 'Florida Jurisdiction Details'
+            }
+            subtitle={
+              permit.selectedRecord
+                ? `${permit.selectedRecord.County} County • Terrain ${permit.selectedRecord.Terrain || 'B'}`
+                : undefined
+            }
+            badge={
+              permit.selectedRecord?.Terrain === 'C' ? (
+                <span className="text-[10px] bg-amber-500/30 text-amber-200 border border-amber-400/40 px-2 py-0.5 rounded font-bold font-sans">
+                  {isSpanish ? 'Terreno C (Viento Alto)' : 'Terrain C (High Wind)'}
                 </span>
               ) : (
-                <span className="text-[10px] bg-sky-500/30 text-sky-200 border border-sky-400/40 px-2 py-0.5 rounded font-semibold font-sans">
-                  {isSpanish ? 'Acreedor Hipotecario' : 'Mortgagee'}
+                <span className="text-[10px] bg-emerald-500/30 text-emerald-200 border border-emerald-400/40 px-2 py-0.5 rounded font-semibold font-sans">
+                  {isSpanish ? 'Terreno B (Interior)' : 'Terrain B (Inland)'}
                 </span>
               )
-            ) : null
-          }
-          icon={<Building2 className="w-4 h-4" />}
-          hasPrev={hasPrevMortgage}
-          hasNext={hasNextMortgage}
-          currentIndex={currentMortgageIndex}
-          totalCount={mortgage.filteredRecords.length}
-          onPrev={() => {
-            if (hasPrevMortgage) {
-              const prevRec = mortgage.filteredRecords[currentMortgageIndex - 1];
-              if (prevRec) mortgage.setSelectedId(getRecordId(prevRec));
             }
-          }}
-          onNext={() => {
-            if (hasNextMortgage) {
-              const nextRec = mortgage.filteredRecords[currentMortgageIndex + 1];
-              if (nextRec) mortgage.setSelectedId(getRecordId(nextRec));
-            }
-          }}
-        >
-          {mortgage.selectedRecord && (
-            <MortgageDetail
-              record={mortgage.selectedRecord}
-              isAdmin={isAdmin}
-              onEdit={(rec) => {
-                setIsQuickViewOpen(false);
-                handleEditMortgageRecord(rec);
-              }}
-              onDuplicate={(rec) => {
-                setIsQuickViewOpen(false);
-                handleDuplicateMortgageRecord(rec);
-              }}
-              onDelete={(id) => {
-                setIsQuickViewOpen(false);
-                handleDeleteMortgageTrigger(id);
-              }}
-              onEmailDocs={handleOpenEmailModal}
-              onSuggestCorrection={(rec) => {
-                setIsQuickViewOpen(false);
-                handleOpenFeedback(
-                  'correct_mortgage',
-                  rec.Name || '',
-                  `Email: ${rec.email || ''}\nPhone: ${rec.Telephone || ''}\nFAX: ${rec.FAX || ''}\nPortal: ${rec.Online || ''}`
-                );
-              }}
-              onToast={mortgage.addToast}
-            />
-          )}
-        </QuickViewModal>
-      )}
+            icon={<MapPin className="w-4 h-4" />}
+            hasPrev={hasPrevPermit}
+            hasNext={hasNextPermit}
+            currentIndex={currentPermitIndex}
+            totalCount={permit.paginatedRecords.length}
+            onPrev={() => {
+              if (hasPrevPermit) {
+                const prevRec = permit.paginatedRecords[currentPermitIndex - 1];
+                if (prevRec) permit.setSelectedId(getPermitRecordId(prevRec));
+              }
+            }}
+            onNext={() => {
+              if (hasNextPermit) {
+                const nextRec = permit.paginatedRecords[currentPermitIndex + 1];
+                if (nextRec) permit.setSelectedId(getPermitRecordId(nextRec));
+              }
+            }}
+          >
+            {permit.selectedRecord && (
+              <PermitDetail
+                record={permit.selectedRecord}
+                isAdmin={isAdmin}
+                onEdit={(rec) => {
+                  setIsQuickViewOpen(false);
+                  handleEditPermitRecord(rec);
+                }}
+                onDuplicate={(rec) => {
+                  setIsQuickViewOpen(false);
+                  handleDuplicatePermitRecord(rec);
+                }}
+                onDelete={(id) => {
+                  setIsQuickViewOpen(false);
+                  handleDeletePermitTrigger(id);
+                }}
+                onOpenBulkUpdate={(scope, city, county) => {
+                  setIsQuickViewOpen(false);
+                  handleOpenBulkUpdate(scope, city, county);
+                }}
+                onSuggestCorrection={(rec) => {
+                  setIsQuickViewOpen(false);
+                  handleOpenFeedback(
+                    'update_permit',
+                    `${rec.City}, FL ${formatZipCode(rec.zip)} (${rec.County} County)`,
+                    `Property Appraiser: ${rec.PAlink || ''}\nPermit City: ${rec.PermitByCity || ''}\nPermit County: ${rec.PermitByCounty || ''}\nWind Terrain: ${rec.Terrain || ''}`
+                  );
+                }}
+                onToast={mortgage.addToast}
+              />
+            )}
+          </QuickViewModal>
+        )}
 
-      {activeTab === 'property' && (
-        <QuickViewModal
-          isOpen={isQuickViewOpen && Boolean(permit.selectedRecord)}
-          onClose={() => setIsQuickViewOpen(false)}
-          title={
-            permit.selectedRecord
-              ? `${permit.selectedRecord.City}, FL ${formatZipCode(permit.selectedRecord.zip)}`
-              : 'Florida Jurisdiction Details'
-          }
-          subtitle={
-            permit.selectedRecord
-              ? `${permit.selectedRecord.County} County • Terrain ${permit.selectedRecord.Terrain || 'B'}`
-              : undefined
-          }
-          badge={
-            permit.selectedRecord?.Terrain === 'C' ? (
-              <span className="text-[10px] bg-amber-500/30 text-amber-200 border border-amber-400/40 px-2 py-0.5 rounded font-bold font-sans">
-                {isSpanish ? 'Terreno C (Viento Alto)' : 'Terrain C (High Wind)'}
-              </span>
-            ) : (
-              <span className="text-[10px] bg-emerald-500/30 text-emerald-200 border border-emerald-400/40 px-2 py-0.5 rounded font-semibold font-sans">
-                {isSpanish ? 'Terreno B (Interior)' : 'Terrain B (Inland)'}
-              </span>
-            )
-          }
-          icon={<MapPin className="w-4 h-4" />}
-          hasPrev={hasPrevPermit}
-          hasNext={hasNextPermit}
-          currentIndex={currentPermitIndex}
-          totalCount={permit.paginatedRecords.length}
-          onPrev={() => {
-            if (hasPrevPermit) {
-              const prevRec = permit.paginatedRecords[currentPermitIndex - 1];
-              if (prevRec) permit.setSelectedId(getPermitRecordId(prevRec));
-            }
-          }}
-          onNext={() => {
-            if (hasNextPermit) {
-              const nextRec = permit.paginatedRecords[currentPermitIndex + 1];
-              if (nextRec) permit.setSelectedId(getPermitRecordId(nextRec));
-            }
-          }}
-        >
-          {permit.selectedRecord && (
-            <PermitDetail
-              record={permit.selectedRecord}
-              isAdmin={isAdmin}
-              onEdit={(rec) => {
-                setIsQuickViewOpen(false);
-                handleEditPermitRecord(rec);
-              }}
-              onDuplicate={(rec) => {
-                setIsQuickViewOpen(false);
-                handleDuplicatePermitRecord(rec);
-              }}
-              onDelete={(id) => {
-                setIsQuickViewOpen(false);
-                handleDeletePermitTrigger(id);
-              }}
-              onOpenBulkUpdate={(scope, city, county) => {
-                setIsQuickViewOpen(false);
-                handleOpenBulkUpdate(scope, city, county);
-              }}
-              onSuggestCorrection={(rec) => {
-                setIsQuickViewOpen(false);
-                handleOpenFeedback(
-                  'correct_permit',
-                  `${rec.City}, FL ${formatZipCode(rec.zip)} (${rec.County} County)`,
-                  `Property Appraiser: ${rec.PAlink || ''}\nPermit City: ${rec.PermitByCity || ''}\nPermit County: ${rec.PermitByCounty || ''}\nWind Terrain: ${rec.Terrain || ''}`
-                );
-              }}
-              onToast={mortgage.addToast}
-            />
-          )}
-        </QuickViewModal>
-      )}
+        {activeTab === 'carriers' && isQuickViewOpen && Boolean(carrier.selectedRecord) && (
+          <CarrierDetailModal
+            isOpen={isQuickViewOpen && Boolean(carrier.selectedRecord)}
+            onClose={() => setIsQuickViewOpen(false)}
+            record={carrier.selectedRecord}
+            isAdmin={isAdmin}
+            onEdit={(rec) => {
+              setIsQuickViewOpen(false);
+              handleEditCarrierRecord(rec);
+            }}
+            onDuplicate={(rec) => {
+              setIsQuickViewOpen(false);
+              handleDuplicateCarrierRecord(rec);
+            }}
+            onDelete={(id) => {
+              setIsQuickViewOpen(false);
+              carrier.deleteRecord(id);
+            }}
+            onSuggestCorrection={(rec) => {
+              setIsQuickViewOpen(false);
+              handleOpenFeedback(
+                'update_mortgagee',
+                `Carrier: ${rec.Carrier}`,
+                `Payments: ${rec.Payments || ''}\nAgent Portal: ${rec.AgentPortalLogin || ''}\nService Phone: ${rec.CustomerServicePhone || ''}\nClaims Phone: ${rec.ClaimsPhone || ''}\nCC Fee: ${rec.CC_Fee || ''}`
+              );
+            }}
+            onToast={mortgage.addToast}
+            hasPrev={hasPrevCarrier}
+            hasNext={hasNextCarrier}
+            currentIndex={currentCarrierIndex}
+            totalCount={carrier.filteredRecords.length}
+            onPrev={() => {
+              if (hasPrevCarrier) {
+                const prevRec = carrier.filteredRecords[currentCarrierIndex - 1];
+                if (prevRec) carrier.setSelectedId(prevRec.id);
+              }
+            }}
+            onNext={() => {
+              if (hasNextCarrier) {
+                const nextRec = carrier.filteredRecords[currentCarrierIndex + 1];
+                if (nextRec) carrier.setSelectedId(nextRec.id);
+              }
+            }}
+          />
+        )}
 
-      {activeTab === 'carriers' && (
-        <CarrierDetailModal
-          isOpen={isQuickViewOpen && Boolean(carrier.selectedRecord)}
-          onClose={() => setIsQuickViewOpen(false)}
-          record={carrier.selectedRecord}
-          isAdmin={isAdmin}
-          onEdit={(rec) => {
-            setIsQuickViewOpen(false);
-            handleEditCarrierRecord(rec);
-          }}
-          onDuplicate={(rec) => {
-            setIsQuickViewOpen(false);
-            handleDuplicateCarrierRecord(rec);
-          }}
-          onDelete={(id) => {
-            setIsQuickViewOpen(false);
-            carrier.deleteRecord(id);
-          }}
-          onSuggestCorrection={(rec) => {
-            setIsQuickViewOpen(false);
-            handleOpenFeedback(
-              'correct_mortgage',
-              `Carrier: ${rec.Carrier}`,
-              `Payments: ${rec.Payments || ''}\nAgent Portal: ${rec.AgentPortalLogin || ''}\nService Phone: ${rec.CustomerServicePhone || ''}\nClaims Phone: ${rec.ClaimsPhone || ''}\nCC Fee: ${rec.CC_Fee || ''}`
-            );
-          }}
-          onToast={mortgage.addToast}
-          hasPrev={hasPrevCarrier}
-          hasNext={hasNextCarrier}
-          currentIndex={currentCarrierIndex}
-          totalCount={carrier.filteredRecords.length}
-          onPrev={() => {
-            if (hasPrevCarrier) {
-              const prevRec = carrier.filteredRecords[currentCarrierIndex - 1];
-              if (prevRec) carrier.setSelectedId(prevRec.id);
-            }
-          }}
-          onNext={() => {
-            if (hasNextCarrier) {
-              const nextRec = carrier.filteredRecords[currentCarrierIndex + 1];
-              if (nextRec) carrier.setSelectedId(nextRec.id);
-            }
-          }}
-        />
-      )}
+        {isLoginModalOpen && (
+          <AdminLoginModal
+            isOpen={isLoginModalOpen}
+            onClose={() => setIsLoginModalOpen(false)}
+            onSuccess={handleAdminSuccess}
+          />
+        )}
 
-      {/* --- Management Modals (Admin & User) --- */}
-      <AdminLoginModal
-        isOpen={isLoginModalOpen}
-        onClose={() => setIsLoginModalOpen(false)}
-        onSuccess={handleAdminSuccess}
-      />
+        {isMortgageFormOpen && (
+          <MortgageFormModal
+            isOpen={isMortgageFormOpen}
+            onClose={() => setIsMortgageFormOpen(false)}
+            initialData={editingMortgageRecord}
+            isDuplicate={isMortgageDuplicate}
+            onSubmit={handleMortgageFormSubmit}
+          />
+        )}
 
-      <MortgageFormModal
-        isOpen={isMortgageFormOpen}
-        onClose={() => setIsMortgageFormOpen(false)}
-        initialData={editingMortgageRecord}
-        isDuplicate={isMortgageDuplicate}
-        onSubmit={handleMortgageFormSubmit}
-      />
+        {isPermitFormOpen && (
+          <PermitFormModal
+            isOpen={isPermitFormOpen}
+            onClose={() => setIsPermitFormOpen(false)}
+            editingRecord={editingPermitRecord}
+            isDuplicate={isPermitDuplicate}
+            onSave={handlePermitFormSave}
+          />
+        )}
 
-      <PermitFormModal
-        isOpen={isPermitFormOpen}
-        onClose={() => setIsPermitFormOpen(false)}
-        editingRecord={editingPermitRecord}
-        isDuplicate={isPermitDuplicate}
-        onSave={handlePermitFormSave}
-      />
+        {isCarrierFormOpen && (
+          <CarrierFormModal
+            isOpen={isCarrierFormOpen}
+            onClose={() => setIsCarrierFormOpen(false)}
+            editingRecord={editingCarrierRecord}
+            isDuplicate={isCarrierDuplicate}
+            onSave={handleCarrierFormSave}
+          />
+        )}
 
-      <CarrierFormModal
-        isOpen={isCarrierFormOpen}
-        onClose={() => setIsCarrierFormOpen(false)}
-        editingRecord={editingCarrierRecord}
-        isDuplicate={isCarrierDuplicate}
-        onSave={handleCarrierFormSave}
-      />
+        {isMortgageImportOpen && (
+          <ImportModal
+            isOpen={isMortgageImportOpen}
+            onClose={() => setIsMortgageImportOpen(false)}
+            onImport={(records, mode) => {
+              mortgage.importRecords(records, mode);
+              mortgage.addToast(
+                'Import Successful',
+                `Imported ${records.length.toLocaleString()} mortgage clauses into directory`,
+                'success'
+              );
+            }}
+          />
+        )}
 
-      <ImportModal
-        isOpen={isMortgageImportOpen}
-        onClose={() => setIsMortgageImportOpen(false)}
-        onImport={(records, mode) => {
-          mortgage.importRecords(records, mode);
-          mortgage.addToast(
-            'Import Successful',
-            `Imported ${records.length.toLocaleString()} mortgage clauses into directory`,
-            'success'
-          );
-        }}
-      />
+        {isPermitImportOpen && (
+          <PermitImportModal
+            isOpen={isPermitImportOpen}
+            onClose={() => setIsPermitImportOpen(false)}
+            onImport={(records, mode) => {
+              permit.importRecords(records, mode);
+              mortgage.addToast(
+                'Import Successful',
+                `Imported ${records.length.toLocaleString()} Florida jurisdiction records`,
+                'success'
+              );
+            }}
+          />
+        )}
 
-      <PermitImportModal
-        isOpen={isPermitImportOpen}
-        onClose={() => setIsPermitImportOpen(false)}
-        onImport={(records, mode) => {
-          permit.importRecords(records, mode);
-          mortgage.addToast(
-            'Import Successful',
-            `Imported ${records.length.toLocaleString()} Florida jurisdiction records`,
-            'success'
-          );
-        }}
-      />
+        {isBulkLinkOpen && (
+          <BulkLinkModal
+            isOpen={isBulkLinkOpen}
+            onClose={() => setIsBulkLinkOpen(false)}
+            allRecords={permit.records}
+            filteredRecords={permit.paginatedRecords}
+            uniqueCounties={permit.uniqueCounties}
+            allCities={permit.availableCities}
+            initialScope={bulkInitialScope}
+            initialCity={bulkInitialCity}
+            initialCounty={bulkInitialCounty}
+            onApplyBulkUpdate={handleApplyBulkLinks}
+          />
+        )}
 
-      <BulkLinkModal
-        isOpen={isBulkLinkOpen}
-        onClose={() => setIsBulkLinkOpen(false)}
-        allRecords={permit.records}
-        filteredRecords={permit.paginatedRecords}
-        uniqueCounties={permit.uniqueCounties}
-        allCities={permit.availableCities}
-        initialScope={bulkInitialScope}
-        initialCity={bulkInitialCity}
-        initialCounty={bulkInitialCounty}
-        onApplyBulkUpdate={handleApplyBulkLinks}
-      />
+        {Boolean(deleteMortgageTargetId || deletePermitTargetId) && (
+          <DeleteConfirmModal
+            isOpen={Boolean(deleteMortgageTargetId || deletePermitTargetId)}
+            onClose={() => {
+              setDeleteMortgageTargetId(null);
+              setDeletePermitTargetId(null);
+            }}
+            onConfirm={() => {
+              if (deleteMortgageTargetId) {
+                mortgage.deleteRecord(deleteMortgageTargetId);
+                setDeleteMortgageTargetId(null);
+              } else if (deletePermitTargetId) {
+                permit.deleteRecord(deletePermitTargetId);
+                setDeletePermitTargetId(null);
+              }
+            }}
+            mortgageRecord={mortgage.records.find((r) => getRecordId(r) === deleteMortgageTargetId)}
+            permitRecord={permit.records.find((r) => getPermitRecordId(r) === deletePermitTargetId)}
+          />
+        )}
 
-      <DeleteConfirmModal
-        isOpen={Boolean(deleteMortgageTargetId || deletePermitTargetId)}
-        onClose={() => {
-          setDeleteMortgageTargetId(null);
-          setDeletePermitTargetId(null);
-        }}
-        onConfirm={() => {
-          if (deleteMortgageTargetId) {
-            mortgage.deleteRecord(deleteMortgageTargetId);
-            setDeleteMortgageTargetId(null);
-          } else if (deletePermitTargetId) {
-            permit.deleteRecord(deletePermitTargetId);
-            setDeletePermitTargetId(null);
-          }
-        }}
-        mortgageRecord={mortgage.records.find((r) => getRecordId(r) === deleteMortgageTargetId)}
-        permitRecord={permit.records.find((r) => getPermitRecordId(r) === deletePermitTargetId)}
-      />
+        {isShortcutsOpen && (
+          <ShortcutsModal
+            isOpen={isShortcutsOpen}
+            onClose={() => setIsShortcutsOpen(false)}
+          />
+        )}
 
-      {/* Keyboard Shortcuts Reference Dialog */}
-      <ShortcutsModal
-        isOpen={isShortcutsOpen}
-        onClose={() => setIsShortcutsOpen(false)}
-      />
+        {isEmailModalOpen && (
+          <PolicyEmailModal
+            isOpen={isEmailModalOpen}
+            onClose={() => {
+              setIsEmailModalOpen(false);
+              setEmailModalRecord(null);
+            }}
+            record={emailModalRecord}
+            onToast={mortgage.addToast}
+          />
+        )}
 
-      {/* Policy Documents Email Dispatcher Modal */}
-      <PolicyEmailModal
-        isOpen={isEmailModalOpen}
-        onClose={() => {
-          setIsEmailModalOpen(false);
-          setEmailModalRecord(null);
-        }}
-        record={emailModalRecord}
-        onToast={mortgage.addToast}
-      />
+        {isFeedbackModalOpen && (
+          <FeedbackModal
+            isOpen={isFeedbackModalOpen}
+            onClose={() => setIsFeedbackModalOpen(false)}
+            initialType={feedbackInitialType}
+            initialEntityName={feedbackInitialEntity}
+            initialRecordId={feedbackInitialRecordId}
+            initialDetails={feedbackInitialDetails}
+            initialMortgageRecord={feedbackInitialMortgageRecord}
+            initialPermitRecord={feedbackInitialPermitRecord}
+            initialTargetField={feedbackInitialTargetField}
+            onToast={mortgage.addToast}
+          />
+        )}
 
-      {/* Directory Information Correction & Submission Feedback Modal */}
-      <FeedbackModal
-        isOpen={isFeedbackModalOpen}
-        onClose={() => setIsFeedbackModalOpen(false)}
-        initialType={feedbackInitialType}
-        initialEntityName={feedbackInitialEntity}
-        initialRecordId={feedbackInitialRecordId}
-        initialDetails={feedbackInitialDetails}
-        onToast={mortgage.addToast}
-      />
+        {isApprovalQueueOpen && (
+          <AdminApprovalQueueModal
+            isOpen={isApprovalQueueOpen}
+            onClose={() => setIsApprovalQueueOpen(false)}
+            onRecordApproved={(entityType, updatedRecord) => {
+              if (entityType === 'mortgage') {
+                mortgage.applyApprovedRecord(updatedRecord);
+              } else if (entityType === 'permit') {
+                permit.applyApprovedRecord(updatedRecord);
+              } else if (entityType === 'carrier') {
+                carrier.applyApprovedRecord(updatedRecord);
+              }
+            }}
+            onPendingCountChange={setPendingApprovalsCount}
+            onToast={mortgage.addToast}
+          />
+        )}
+      </Suspense>
 
       {/* Desktop Notification Toasts */}
       <ToastContainer toasts={mortgage.toasts} onDismiss={mortgage.removeToast} />

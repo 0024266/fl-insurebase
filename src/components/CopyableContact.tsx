@@ -1,33 +1,62 @@
 import React, { useState } from 'react';
-import { Phone, Printer, Copy, Check } from 'lucide-react';
+import { Phone, Printer, Copy, Check, PlusCircle } from 'lucide-react';
 import { cleanPhoneUri } from '../utils/formatters';
 import { copyToClipboard } from '../utils/clipboard';
+import { isMissingValue } from '../utils/missingData';
 
 interface CopyableContactProps {
   value: string | null | undefined;
   type: 'phone' | 'fax';
   label?: string;
   className?: string;
+  onAddMissing?: () => void;
 }
 
 /**
  * Dual-Action Phone & FAX Component
  * Keeps tel: dialing for softphones/mobile while offering a 1-click clipboard copy
  * with a floating 1.5s "Copied to clipboard!" confirmation tooltip.
+ * When missing, renders an interactive "+ Add Phone" or "+ Add FAX" button if onAddMissing is provided.
  */
-export function CopyableContact({ value, type, label, className = '' }: CopyableContactProps) {
+export function CopyableContact({
+  value,
+  type,
+  className = '',
+  onAddMissing
+}: CopyableContactProps) {
   const [copied, setCopied] = useState(false);
   const isPhone = type === 'phone';
 
-  if (!value || !value.trim()) {
+  if (isMissingValue(value)) {
     return (
-      <span className="text-[11.5px] text-[#999999] italic">
-        {isPhone ? 'No phone on file' : 'No FAX on file'}
-      </span>
+      <div className="inline-flex flex-wrap items-center gap-1.5">
+        <span className="text-[11px] text-slate-400 italic">
+          {isPhone ? 'No phone on file' : 'No FAX on file'}
+        </span>
+        {onAddMissing && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              onAddMissing();
+            }}
+            className="px-1.5 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/90 text-[10.5px] font-semibold inline-flex items-center gap-0.5 cursor-pointer transition-colors"
+            title={
+              isPhone
+                ? 'Contribute missing phone number for this lender'
+                : 'Contribute missing FAX number for this lender'
+            }
+          >
+            <PlusCircle className="w-2.5 h-2.5 text-amber-700 shrink-0" />
+            <span>{isPhone ? 'Add Phone' : 'Add FAX'}</span>
+          </button>
+        )}
+      </div>
     );
   }
 
-  const trimmedValue = value.trim();
+  const trimmedValue = String(value).trim();
 
   const handleCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();

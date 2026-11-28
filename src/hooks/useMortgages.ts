@@ -1,6 +1,5 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { MortgageRecord, CategoryFilter, SortOption, ToastMessage } from '../types/mortgage';
-import { INITIAL_DATASET } from '../data/initialRecords';
 import {
   getRecordId,
   isLossPayee,
@@ -15,6 +14,7 @@ import {
 } from '../utils/formatters';
 import {
   fetchDirectoryFromMongo,
+  invalidateDirectoryCache,
   syncCreateMortgage,
   syncUpdateMortgage,
   syncDeleteMortgage,
@@ -24,13 +24,22 @@ import {
 const STORAGE_KEY = 'agency_mortgage_db';
 
 export function useMortgages() {
-  // Initialize with seed dataset while MongoDB loads
-  const [records, setRecords] = useState<MortgageRecord[]>(() =>
-    deduplicateRecords(INITIAL_DATASET)
-  );
+  const [records, setRecords] = useState<MortgageRecord[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Selected Record ID (defaults to empty so reload stays on list view)
-  const [selectedId, setSelectedId] = useState<string>('');
+  // Selected Record ID (initializes from URL /mortgages/:id if deep-linked, else empty for list view)
+  const [selectedId, setSelectedId] = useState<string>(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const match = window.location.pathname.match(/^\/mortgages\/([^/]+)/);
+        if (match && match[1]) return decodeURIComponent(match[1]);
+      }
+    } catch {
+      // ignore
+    }
+    return '';
+  });
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -54,24 +63,50 @@ export function useMortgages() {
     return () => clearTimeout(handler);
   }, [searchQuery]);
 
-  // Load records from shared MongoDB database on page load
+  const mountedRef = useRef(true);
+
+  const loadRecords = useCallback(async (forceRefresh = false) => {
+    setIsLoading(true);
+    setLoadError(null);
+    if (forceRefresh) {
+      invalidateDirectoryCache();
+    }
+    try {
+      const res = await fetchDirectoryFromMongo(forceRefresh);
+      if (!mountedRef.current) return;
+      if (res && res.source === 'mongodb' && Array.isArray(res.mortgages)) {
+        setRecords(deduplicateRecords(res.mortgages));
+      } else {
+        setLoadError('Unable to load mortgagee records from the database.');
+      }
+    } catch {
+      if (!mountedRef.current) return;
+      setLoadError('Unable to load mortgagee records from the database.');
+    } finally {
+      if (mountedRef.current) {
+        setIsLoading(false);
+      }
+    }
+  }, []);
+
+  // Load records from MongoDB database on page load
   useEffect(() => {
-    let mounted = true;
+    mountedRef.current = true;
     try {
       localStorage.removeItem(STORAGE_KEY);
       localStorage.removeItem('mortgagee_directory_v3');
     } catch {
       // ignore
     }
-    fetchDirectoryFromMongo().then((res) => {
-      if (mounted && res && res.source === 'mongodb' && Array.isArray(res.mortgages) && res.mortgages.length > 0) {
-        setRecords(deduplicateRecords(res.mortgages));
-      }
-    });
+    loadRecords(false);
     return () => {
-      mounted = false;
+      mountedRef.current = false;
     };
-  }, []);
+  }, [loadRecords]);
+
+  const refreshRecords = useCallback(() => {
+    loadRecords(true);
+  }, [loadRecords]);
 
   // Toast helper
   const addToast = useCallback((title: string, description?: string, type: 'success' | 'info' | 'error' = 'success') => {
@@ -86,13 +121,50 @@ export function useMortgages() {
     setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
+  // Precomputed lowercase search index per record ID for fast filtering
+  const searchIndexMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const record of records) {
+      const id = getRecordId(record);
+      const text = [
+        record.Name || '',
+        record.Address || '',
+        record.City || '',
+        record.State || '',
+        record.ZIP || '',
+        record.Telephone || '',
+        record.Telephone2 || '',
+        record.FAX || '',
+        record.email || '',
+        record.Online || '',
+        record.Notes || '',
+        id
+      ]
+        .join(' ')
+        .toLowerCase();
+      map.set(id, text);
+    }
+    return map;
+  }, [records]);
+
   // Filter and Sort records
   const filteredRecords = useMemo(() => {
+    const searchTokens = debouncedQuery
+      ? debouncedQuery.toLowerCase().trim().split(/\s+/).filter(Boolean)
+      : [];
+
     return records
       .filter(record => {
-        // Multi-field search
-        if (debouncedQuery && !matchesSearch(record, debouncedQuery)) {
-          return false;
+        // Multi-field search using precomputed index
+        if (searchTokens.length > 0) {
+          const indexed = searchIndexMap.get(getRecordId(record));
+          if (indexed) {
+            for (let i = 0; i < searchTokens.length; i++) {
+              if (!indexed.includes(searchTokens[i])) return false;
+            }
+          } else if (!matchesSearch(record, debouncedQuery)) {
+            return false;
+          }
         }
 
         // Category filter
@@ -163,7 +235,7 @@ export function useMortgages() {
         }
         return 0;
       });
-  }, [records, debouncedQuery, categoryFilter, stateFilter, sortOption, hasEmailOnly, hasPortalOnly, hasFaxOnly, hasPhoneOnly]);
+  }, [records, searchIndexMap, debouncedQuery, categoryFilter, stateFilter, sortOption, hasEmailOnly, hasPortalOnly, hasFaxOnly, hasPhoneOnly]);
 
   // Selected Record Object
   const selectedRecord = useMemo(() => {
@@ -220,10 +292,12 @@ export function useMortgages() {
   // CRUD: Create
   const createRecord = useCallback((newRecordData: Omit<MortgageRecord, '_id'>) => {
     const newId = generateObjectId();
+    const previousSelectedId = selectedId;
     const newRecord: MortgageRecord = {
       ...newRecordData,
       _id: { $oid: newId },
-      LastUpdated: formatCurrentTimestamp()
+      LastUpdated: formatCurrentTimestamp(),
+      LastUpdatedBy: newRecordData.LastUpdatedBy || 'Admin'
     };
 
     setRecords(prev => [newRecord, ...prev]);
@@ -232,11 +306,13 @@ export function useMortgages() {
       if (ok) {
         addToast('Record Created', `"${newRecord.Name}" added and synced to MongoDB.`, 'success');
       } else {
-        addToast('Database Sync Error', `Could not save "${newRecord.Name}" to MongoDB. Verify your Admin session.`, 'error');
+        setRecords(prev => prev.filter(item => getRecordId(item) !== newId));
+        setSelectedId(previousSelectedId);
+        addToast('Database Sync Error', `Could not save "${newRecord.Name}" to MongoDB. Changes were reverted.`, 'error');
       }
     });
     return newId;
-  }, [addToast]);
+  }, [selectedId, addToast]);
 
   // CRUD: Update
   const updateRecord = useCallback((id: string, updatedFields: Partial<MortgageRecord>) => {
@@ -246,7 +322,8 @@ export function useMortgages() {
     const updated: MortgageRecord = {
       ...existing,
       ...updatedFields,
-      LastUpdated: formatCurrentTimestamp()
+      LastUpdated: formatCurrentTimestamp(),
+      LastUpdatedBy: updatedFields.LastUpdatedBy || 'Admin'
     };
 
     setRecords(prev =>
@@ -257,13 +334,31 @@ export function useMortgages() {
       if (ok) {
         addToast('Record Updated', 'Changes saved and synced to MongoDB.', 'success');
       } else {
-        addToast('Database Sync Error', 'Could not save changes to MongoDB. Verify your Admin session.', 'error');
+        setRecords(prev =>
+          prev.map(item => (getRecordId(item) === id ? existing : item))
+        );
+        addToast('Database Sync Error', 'Could not save changes to MongoDB. Changes were reverted.', 'error');
       }
     });
   }, [records, addToast]);
 
+  // Local upsert for already-approved records saved via /api/pending-changes/:id/approve
+  const applyApprovedRecord = useCallback((approvedRecord: MortgageRecord) => {
+    const targetId = getRecordId(approvedRecord);
+    if (!targetId) return;
+    setRecords(prev => {
+      const exists = prev.some(item => getRecordId(item) === targetId);
+      if (exists) {
+        return prev.map(item => (getRecordId(item) === targetId ? { ...item, ...approvedRecord } : item));
+      }
+      return [approvedRecord, ...prev];
+    });
+  }, []);
+
   // CRUD: Delete
   const deleteRecord = useCallback((id: string) => {
+    const previousRecords = records;
+    const previousSelectedId = selectedId;
     const itemToDelete = records.find(r => getRecordId(r) === id);
     setRecords(prev => {
       const remaining = prev.filter(r => getRecordId(r) !== id);
@@ -276,7 +371,9 @@ export function useMortgages() {
       if (ok) {
         addToast('Record Deleted', `"${itemToDelete?.Name || 'Record'}" removed from MongoDB.`, 'info');
       } else {
-        addToast('Database Sync Error', 'Could not delete record from MongoDB. Verify your Admin session.', 'error');
+        setRecords(previousRecords);
+        setSelectedId(previousSelectedId);
+        addToast('Database Sync Error', 'Could not delete record from MongoDB. Changes were reverted.', 'error');
       }
     });
   }, [records, selectedId, addToast]);
@@ -289,35 +386,13 @@ export function useMortgages() {
     setHasEmailOnly(false);
     setHasPortalOnly(false);
     setHasFaxOnly(false);
+    setHasPhoneOnly(false);
     setSortOption('name_asc');
     if (records.length > 0) {
       setSelectedId(getRecordId(records[0]));
     }
     addToast('View Refreshed', 'Search query and filters cleared.', 'info');
   }, [records, addToast]);
-
-  // Reset to factory default dataset (admin only with confirmation)
-  const resetToFactoryDefault = useCallback(() => {
-    const sanitized = deduplicateRecords(INITIAL_DATASET);
-    setRecords(sanitized);
-    if (sanitized.length > 0) {
-      setSelectedId(getRecordId(sanitized[0]));
-    }
-    setSearchQuery('');
-    setCategoryFilter('all');
-    setStateFilter('ALL');
-    setHasEmailOnly(false);
-    setHasPortalOnly(false);
-    setHasFaxOnly(false);
-    setSortOption('name_asc');
-    syncBatchMortgages(sanitized, 'replace').then((ok) => {
-      if (ok) {
-        addToast('Database Reset', `Reverted and synced ${sanitized.length} default mortgage records to MongoDB.`, 'info');
-      } else {
-        addToast('Database Sync Error', 'Could not sync factory reset to MongoDB. Verify your Admin session.', 'error');
-      }
-    });
-  }, [addToast]);
 
   // Export Data (JSON or CSV)
   const exportData = useCallback((format: 'json' | 'csv') => {
@@ -375,6 +450,9 @@ export function useMortgages() {
       return;
     }
 
+    const previousRecords = records;
+    const previousSelectedId = selectedId;
+
     if (mode === 'replace') {
       setRecords(valid);
       if (valid.length > 0) {
@@ -384,7 +462,9 @@ export function useMortgages() {
         if (ok) {
           addToast('Import Successful', `Replaced and synced directory with ${valid.length} records to MongoDB.`, 'success');
         } else {
-          addToast('Database Sync Error', 'Imported locally, but failed to sync to MongoDB.', 'error');
+          setRecords(previousRecords);
+          setSelectedId(previousSelectedId);
+          addToast('Database Sync Error', 'Changes were reverted because MongoDB sync failed.', 'error');
         }
       });
     } else {
@@ -406,14 +486,18 @@ export function useMortgages() {
         if (ok) {
           addToast('Import Successful', `Merged and synced ${valid.length} records to MongoDB (Total now: ${merged.length}).`, 'success');
         } else {
-          addToast('Database Sync Error', 'Merged locally, but failed to sync to MongoDB.', 'error');
+          setRecords(previousRecords);
+          addToast('Database Sync Error', 'Changes were reverted because MongoDB sync failed.', 'error');
         }
       });
     }
-  }, [records, addToast]);
+  }, [records, selectedId, addToast]);
 
   return {
     records,
+    isLoading,
+    loadError,
+    refreshRecords,
     filteredRecords,
     selectedId,
     setSelectedId,
@@ -439,10 +523,9 @@ export function useMortgages() {
     stats,
     createRecord,
     updateRecord,
+    applyApprovedRecord,
     deleteRecord,
     resetFilters,
-    resetToFactoryDefault,
-    resetToDefault: resetToFactoryDefault,
     exportData,
     importRecords,
     toasts,
