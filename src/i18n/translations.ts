@@ -22,7 +22,6 @@ export interface TranslationDict {
   // Helpful instructions & hints
   searchMortgagePlaceholder: string;
   searchPermitPlaceholder: string;
-  searchHintMortgage: string;
   searchHintPermit: string;
   quickViewHint: string;
   shortcutHint: string;
@@ -164,7 +163,6 @@ export const translations: Record<Language, TranslationDict> = {
 
     searchMortgagePlaceholder: 'Search lender, address, city, state, ZIP...',
     searchPermitPlaceholder: 'Search Florida ZIP code, city, county, or municipality...',
-    searchHintMortgage: 'Tip: Press Ctrl+K to search. Search by lender name, address, or servicing email.',
     searchHintPermit: 'Tip: Enter a 5-digit Florida ZIP code to view County Property Appraiser, Permit Office & Wind Exposure.',
     quickViewHint: 'Click any row or use arrow keys (↑ / ↓) and Enter to open QuickView.',
     shortcutHint: 'Press ? for keyboard shortcuts',
@@ -296,7 +294,6 @@ export const translations: Record<Language, TranslationDict> = {
 
     searchMortgagePlaceholder: 'Buscar banco/prestamista, dirección, ciudad, estado, código postal...',
     searchPermitPlaceholder: 'Buscar código postal de Florida, ciudad, condado o municipio...',
-    searchHintMortgage: 'Consejo: Presione Ctrl+K para buscar. Busque por nombre de acreedor, dirección o correo.',
     searchHintPermit: 'Consejo: Ingrese un código postal de 5 dígitos de Florida para ver Tasador del Condado, Oficina de Permisos y Exposición al Viento.',
     quickViewHint: 'Haga clic en cualquier fila o use las teclas (↑ / ↓) y Enter para abrir Vista Rápida.',
     shortcutHint: 'Presione ? para ver atajos de teclado',

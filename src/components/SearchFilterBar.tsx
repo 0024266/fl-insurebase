@@ -3,8 +3,7 @@ import {
   Search,
   X,
   ArrowUpDown,
-  RotateCcw,
-  Info
+  RotateCcw
 } from 'lucide-react';
 import { SortOption, CategoryFilter } from '../types/mortgage';
 import { useLanguage } from '../context/LanguageContext';
@@ -45,7 +44,7 @@ export function SearchFilterBar({
   onDetectZip
 }: SearchFilterBarProps) {
   const { t, isSpanish } = useLanguage();
-  const { showHelpBanners, showTooltips, toggleHelpBanners } = usePreferences();
+  const { showTooltips } = usePreferences();
   const [localInput, setLocalInput] = useState(searchQuery);
 
   useEffect(() => {
@@ -209,27 +208,6 @@ export function SearchFilterBar({
             </button>
           )}
         </div>
-
-        {/* Guidance Banner */}
-        {showHelpBanners && (
-          <div className="flex items-center justify-between text-xs text-slate-600 bg-sky-50/70 border border-sky-200/70 px-3 py-2 rounded-lg transition-all">
-            <div className="flex items-center gap-2 truncate">
-              <Info className="w-3.5 h-3.5 text-sky-700 shrink-0" />
-              <span className="truncate">{t('searchHintMortgage')}</span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0 ml-2">
-              <button
-                type="button"
-                onClick={toggleHelpBanners}
-                className="text-slate-400 hover:text-slate-700 p-0.5 rounded cursor-pointer transition-colors"
-                title="Hide guidance"
-                aria-label="Hide guidance"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
       </form>
     </div>
   );
