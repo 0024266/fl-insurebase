@@ -39,8 +39,6 @@ let mongoClient: MongoClient | null = null;
 let mongoDb: Db | null = null;
 let initDbPromise: Promise<void> | null = null;
 
-// In-memory first-run admin auth fallback when DB is not yet connected in local preview
-let fallbackAdminAuth: { salt: string; hash: string } | null = null;
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
 // Per-IP login rate limiter (5 failed attempts per 60s window)
@@ -110,10 +108,6 @@ function sanitizeId(val: unknown): string {
   return val.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
 }
 
-function hashPasswordScrypt(password: string, salt: string): string {
-  return crypto.scryptSync(password, salt, 64).toString('hex');
-}
-
 function verifyPasswordScrypt(password: string, salt: string, expectedHashHex: string): boolean {
   try {
     const derived = crypto.scryptSync(password, salt, 64);
@@ -175,9 +169,6 @@ async function resolveSigningKey(): Promise<string | null> {
     if (doc && typeof doc.hash === 'string' && doc.hash) {
       return doc.hash;
     }
-  }
-  if (fallbackAdminAuth) {
-    return fallbackAdminAuth.hash;
   }
   return null;
 }
@@ -324,78 +315,7 @@ async function startServer() {
     next();
   });
 
-  // --- 1. Admin Auth Status, First-Run Claim Setup & Login ---
-  app.get('/api/auth/status', async (_req: Request, res: Response) => {
-    const envPass = (process.env.ADMIN_PASSCODE || '').trim();
-    const db = await getDb();
-    let dbClaimed = false;
-    if (db) {
-      const doc = await db.collection('meta').findOne({ _id: 'admin_auth' as unknown as any });
-      dbClaimed = Boolean(doc && doc.hash && doc.salt);
-    }
-    const configured = Boolean(envPass || dbClaimed || fallbackAdminAuth);
-    const turnstileSiteKey = (
-      process.env.TURNSTILE_SITE_KEY ||
-      process.env.VITE_TURNSTILE_SITE_KEY ||
-      ''
-    ).trim();
-    res.json({
-      configured,
-      dbConnected: Boolean(db),
-      dbName: DB_NAME,
-      turnstileSiteKey
-    });
-  });
-
-  app.post('/api/auth/setup', async (req: Request, res: Response) => {
-    const clientIp = getClientIp(req);
-    if (isRateLimited(clientIp)) {
-      res.status(429).json({ error: 'Too many authentication attempts. Please wait 60 seconds and try again.' });
-      return;
-    }
-
-    const envPass = (process.env.ADMIN_PASSCODE || '').trim();
-    if (envPass) {
-      res.status(403).json({ error: 'Admin passcode is already configured via environment secret.' });
-      return;
-    }
-
-    const db = await getDb();
-    if (db) {
-      const existing = await db.collection('meta').findOne({ _id: 'admin_auth' as unknown as any });
-      if (existing && existing.hash) {
-        res.status(403).json({ error: 'Admin passcode has already been claimed.' });
-        return;
-      }
-    } else if (fallbackAdminAuth) {
-      res.status(403).json({ error: 'Admin passcode has already been claimed.' });
-      return;
-    }
-
-    const passcode = sanitizeString(req.body?.passcode, 128);
-    if (!passcode || passcode.length < 4) {
-      res.status(400).json({ error: 'Passcode must be at least 4 characters.' });
-      return;
-    }
-
-    const salt = crypto.randomBytes(16).toString('hex');
-    const hash = hashPasswordScrypt(passcode, salt);
-
-    if (db) {
-      await db.collection('meta').updateOne(
-        { _id: 'admin_auth' as unknown as any },
-        { $set: { salt, hash, updatedAt: new Date().toISOString() } },
-        { upsert: true }
-      );
-    } else {
-      fallbackAdminAuth = { salt, hash };
-    }
-
-    clearFailedAttempts(clientIp);
-    const token = createSignedAdminToken(hash);
-    res.json({ token, configured: true });
-  });
-
+  // --- 1. Admin Auth Login & Logout ---
   app.post('/api/auth/login', async (req: Request, res: Response) => {
     const clientIp = getClientIp(req);
     if (isRateLimited(clientIp)) {
@@ -424,9 +344,6 @@ async function startServer() {
           isValid = verifyPasswordScrypt(passcode, doc.salt, doc.hash);
           signingKey = doc.hash;
         }
-      } else if (fallbackAdminAuth) {
-        isValid = verifyPasswordScrypt(passcode, fallbackAdminAuth.salt, fallbackAdminAuth.hash);
-        signingKey = fallbackAdminAuth.hash;
       }
     }
 
@@ -491,10 +408,17 @@ async function startServer() {
         id: String(doc.id || doc.recordId || doc._id)
       }));
 
+      const turnstileSiteKey = (
+        process.env.TURNSTILE_SITE_KEY ||
+        process.env.VITE_TURNSTILE_SITE_KEY ||
+        ''
+      ).trim();
+
       res.json({
         source: 'mongodb',
         dbConnected: true,
         dbName: DB_NAME,
+        ...(turnstileSiteKey ? { turnstileSiteKey } : {}),
         mortgages,
         permits,
         carriers
@@ -1364,6 +1288,10 @@ async function startServer() {
     }
     return null;
   };
+
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Not found' });
+  });
 
   // --- 7. Mount Vite Dev Server or Production Static Assets with SSR SEO Injection ---
   if (process.env.NODE_ENV !== 'production') {

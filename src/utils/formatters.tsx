@@ -84,11 +84,6 @@ export function buildMortgageeClause(
   return lines.join('\n');
 }
 
-/**
- * Alias for buildMortgageeClause
- */
-export const buildFullClause = buildMortgageeClause;
-
 export interface PolicyEmailOptions {
   loanNumber?: string;
   borrowerName?: string;
@@ -193,23 +188,6 @@ Insurance Processing Department`;
     body,
     mailtoUrl
   };
-}
-
-/**
- * Formats City, State ZIP for preview
- */
-export function formatLocation(record: MortgageRecord): string {
-  const parts: string[] = [];
-  if (record.City?.trim()) parts.push(record.City.trim());
-  if (record.State?.trim()) parts.push(record.State.trim().toUpperCase());
-  if (record.ZIP?.trim()) parts.push(record.ZIP.trim());
-
-  if (parts.length === 0) return 'Location not specified';
-  
-  if (record.City?.trim() && record.State?.trim()) {
-    return `${record.City.trim()}, ${record.State.trim().toUpperCase()} ${record.ZIP?.trim() || ''}`.trim();
-  }
-  return parts.join(', ');
 }
 
 /**

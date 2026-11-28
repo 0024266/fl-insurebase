@@ -13,18 +13,6 @@ export function isValid5DigitZip(zip: string | number | null | undefined): boole
 }
 
 /**
- * Formats or pads a ZIP code to a clean 5-digit numeric string.
- */
-export function sanitize5DigitZip(zip: string | number | null | undefined): string {
-  if (zip === null || zip === undefined) return '';
-  const digits = String(zip).replace(/\D/g, '');
-  if (digits.length <= 5) {
-    return digits.padStart(5, '0');
-  }
-  return digits.slice(0, 5);
-}
-
-/**
  * Validates that a string is a properly formatted, valid HTTP or HTTPS URL.
  * Requires http:// or https:// and a valid domain / host name.
  */

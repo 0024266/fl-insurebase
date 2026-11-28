@@ -1,6 +1,5 @@
 import { MortgageRecord } from '../types/mortgage';
 import { FloridaZipRecord } from '../types/permits';
-import { CarrierRecord } from '../types/carrier';
 import { FieldDiffItem, MissingMortgageField } from '../types/pendingChange';
 
 const PLACEHOLDER_VALUES = new Set([
@@ -89,83 +88,6 @@ export function inspectMissingMortgageData(record: MortgageRecord | null | undef
     missingEmail,
     missingClause,
     missingAddress,
-    missingFields,
-    hasAnyMissing: missingFields.length > 0
-  };
-}
-
-export interface PermitMissingSummary {
-  missingPaLink: boolean;
-  missingCityPermit: boolean;
-  missingCountyPermit: boolean;
-  missingFields: string[];
-  hasAnyMissing: boolean;
-}
-
-export function inspectMissingPermitData(record: FloridaZipRecord | null | undefined): PermitMissingSummary {
-  if (!record) {
-    return {
-      missingPaLink: true,
-      missingCityPermit: true,
-      missingCountyPermit: true,
-      missingFields: ['pa_link', 'city_permit', 'county_permit'],
-      hasAnyMissing: true
-    };
-  }
-  const missingPaLink = isMissingValue(record.PAlink);
-  const missingCityPermit = isMissingValue(record.PermitByCity);
-  const missingCountyPermit = isMissingValue(record.PermitByCounty);
-
-  const missingFields: string[] = [];
-  if (missingPaLink) missingFields.push('pa_link');
-  if (missingCityPermit) missingFields.push('city_permit');
-  if (missingCountyPermit) missingFields.push('county_permit');
-
-  return {
-    missingPaLink,
-    missingCityPermit,
-    missingCountyPermit,
-    missingFields,
-    hasAnyMissing: missingFields.length > 0
-  };
-}
-
-export interface CarrierMissingSummary {
-  missingAgentPortal: boolean;
-  missingCsPhone: boolean;
-  missingCsEmail: boolean;
-  missingPayments: boolean;
-  missingFields: string[];
-  hasAnyMissing: boolean;
-}
-
-export function inspectMissingCarrierData(record: CarrierRecord | null | undefined): CarrierMissingSummary {
-  if (!record) {
-    return {
-      missingAgentPortal: true,
-      missingCsPhone: true,
-      missingCsEmail: true,
-      missingPayments: true,
-      missingFields: ['agent_portal', 'cs_phone', 'cs_email', 'payments'],
-      hasAnyMissing: true
-    };
-  }
-  const missingAgentPortal = isMissingValue(record.AgentPortalLogin);
-  const missingCsPhone = isMissingValue(record.CustomerServicePhone);
-  const missingCsEmail = isMissingValue(record.CustomerServiceEmail);
-  const missingPayments = isMissingValue(record.Payments);
-
-  const missingFields: string[] = [];
-  if (missingAgentPortal) missingFields.push('agent_portal');
-  if (missingCsPhone) missingFields.push('cs_phone');
-  if (missingCsEmail) missingFields.push('cs_email');
-  if (missingPayments) missingFields.push('payments');
-
-  return {
-    missingAgentPortal,
-    missingCsPhone,
-    missingCsEmail,
-    missingPayments,
     missingFields,
     hasAnyMissing: missingFields.length > 0
   };

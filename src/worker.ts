@@ -108,10 +108,6 @@ function sanitizeId(val: unknown): string {
   return val.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
 }
 
-function hashPasswordScrypt(password: string, salt: string): string {
-  return crypto.scryptSync(password, salt, 64).toString('hex');
-}
-
 function verifyPasswordScrypt(password: string, salt: string, expectedHashHex: string): boolean {
   try {
     const derived = crypto.scryptSync(password, salt, 64);
@@ -535,73 +531,6 @@ export default {
     }
 
     try {
-      if (path === '/api/auth/status' && request.method === 'GET') {
-        const envPass = (env.ADMIN_PASSCODE || '').trim();
-        let dbClaimed = false;
-        let dbConnected = false;
-        if (uri) {
-          try {
-            await withDb(async (db) => {
-              dbConnected = true;
-              const doc = await db.collection('meta').findOne({ _id: 'admin_auth' as unknown as any });
-              dbClaimed = Boolean(doc && doc.hash && doc.salt);
-            });
-          } catch {
-            dbConnected = false;
-          }
-        }
-        const turnstileSiteKey = (
-          env.TURNSTILE_SITE_KEY ||
-          env.VITE_TURNSTILE_SITE_KEY ||
-          ''
-        ).trim();
-        return jsonResponse({
-          configured: Boolean(envPass || dbClaimed),
-          dbConnected,
-          dbName,
-          turnstileSiteKey
-        });
-      }
-
-      if (path === '/api/auth/setup' && request.method === 'POST') {
-        const clientIp = getClientIp(request);
-        if (isRateLimited(clientIp)) {
-          return jsonResponse(
-            { error: 'Too many authentication attempts. Please wait 60 seconds and try again.' },
-            429
-          );
-        }
-
-        if ((env.ADMIN_PASSCODE || '').trim()) {
-          return jsonResponse({ error: 'Admin passcode is already configured.' }, 403);
-        }
-        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-        const passcode = sanitizeString(body.passcode, 128);
-        if (!passcode || passcode.length < 4) {
-          return jsonResponse({ error: 'Passcode must be at least 4 characters.' }, 400);
-        }
-        const salt = crypto.randomBytes(16).toString('hex');
-        const hash = hashPasswordScrypt(passcode, salt);
-
-        const saved = await withDb(async (db) => {
-          const existing = await db.collection('meta').findOne({ _id: 'admin_auth' as unknown as any });
-          if (existing && existing.hash) return false;
-          await db.collection('meta').updateOne(
-            { _id: 'admin_auth' as unknown as any },
-            { $set: { salt, hash, updatedAt: new Date().toISOString() } },
-            { upsert: true }
-          );
-          return true;
-        });
-
-        if (saved === false) {
-          return jsonResponse({ error: 'Admin passcode has already been claimed.' }, 403);
-        }
-        clearFailedAttempts(clientIp);
-        const token = createSignedAdminToken(hash);
-        return jsonResponse({ token, configured: true });
-      }
-
       if (path === '/api/auth/login' && request.method === 'POST') {
         const clientIp = getClientIp(request);
         if (isRateLimited(clientIp)) {
@@ -650,6 +579,11 @@ export default {
             true
           );
         }
+        const turnstileSiteKey = (
+          env.TURNSTILE_SITE_KEY ||
+          env.VITE_TURNSTILE_SITE_KEY ||
+          ''
+        ).trim();
         const data = await withDb(async (db) => {
           const [rawMortgages, rawPermits, rawCarriers] = await Promise.all([
             db.collection('mortgages').find({}).toArray(),
@@ -660,6 +594,7 @@ export default {
             source: 'mongodb',
             dbConnected: true,
             dbName,
+            ...(turnstileSiteKey ? { turnstileSiteKey } : {}),
             mortgages: rawMortgages.map((doc) => ({ ...doc, _id: { $oid: String(doc.recordId || doc._id) } })),
             permits: rawPermits.map((doc) => ({ ...doc, _id: { $oid: String(doc.recordId || doc._id) } })),
             carriers: rawCarriers.map((doc) => ({ ...doc, id: String(doc.id || doc.recordId || doc._id) }))
@@ -877,6 +812,16 @@ export default {
 
       // All mutation routes require stateless HMAC-verified admin token
       const authHeader = request.headers.get('authorization');
+      const isProtectedApiRoute =
+        path.startsWith('/api/mortgages') ||
+        path.startsWith('/api/permits') ||
+        path.startsWith('/api/carriers') ||
+        (request.method === 'POST' && /^\/api\/pending-changes\/[^/]+\/(approve|reject)$/.test(path));
+
+      if (!isProtectedApiRoute) {
+        return jsonResponse({ error: 'Not found' }, 404);
+      }
+
       if (!uri) {
         return jsonResponse({ error: 'MongoDB is not configured.' }, 503);
       }

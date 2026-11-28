@@ -13,12 +13,8 @@ import { getPermitRecordId } from './permitFormatters';
 // In-memory Admin session token (never persisted to localStorage or sessionStorage)
 let adminBearerToken: string | null = null;
 
-export function setAdminToken(token: string | null) {
+function setAdminToken(token: string | null) {
   adminBearerToken = token;
-}
-
-export function getAdminToken(): string | null {
-  return adminBearerToken;
 }
 
 function getAuthHeaders(): HeadersInit {
@@ -31,51 +27,16 @@ function getAuthHeaders(): HeadersInit {
   return headers;
 }
 
-export interface AuthStatusResponse {
-  configured: boolean;
-  dbConnected: boolean;
-  dbName?: string;
-  turnstileSiteKey?: string;
-}
-
 let cachedTurnstileSiteKey: string | null | undefined = undefined;
-
-export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
-  try {
-    const res = await fetch('/api/auth/status');
-    if (!res.ok) return { configured: false, dbConnected: false };
-    const data = (await res.json()) as AuthStatusResponse;
-    cachedTurnstileSiteKey = data.turnstileSiteKey ? data.turnstileSiteKey.trim() : null;
-    return data;
-  } catch {
-    return { configured: false, dbConnected: false };
-  }
-}
 
 export async function fetchPublicTurnstileSiteKey(): Promise<string | null> {
   const buildKey = (import.meta.env.VITE_TURNSTILE_SITE_KEY || '').trim();
   if (buildKey) return buildKey;
   if (cachedTurnstileSiteKey !== undefined) return cachedTurnstileSiteKey;
-  const status = await fetchAuthStatus();
-  return status.turnstileSiteKey ? status.turnstileSiteKey.trim() : null;
-}
-
-export async function setupAdminPasscode(passcode: string): Promise<{ token?: string; error?: string }> {
-  try {
-    const res = await fetch('/api/auth/setup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ passcode })
-    });
-    const data = await res.json();
-    if (!res.ok) return { error: data.error || 'Failed to configure passcode.' };
-    if (data.token) {
-      setAdminToken(data.token);
-    }
-    return { token: data.token };
-  } catch {
-    return { error: 'Network error connecting to authentication service.' };
-  }
+  const directory = await fetchDirectoryFromMongo();
+  const runtimeKey = directory?.turnstileSiteKey?.trim() || null;
+  cachedTurnstileSiteKey = runtimeKey;
+  return runtimeKey;
 }
 
 export async function loginAdminPasscode(passcode: string): Promise<{ token?: string; error?: string }> {
@@ -115,6 +76,7 @@ export interface DirectoryRecordsResponse {
   source: 'mongodb';
   dbConnected: boolean;
   dbName?: string;
+  turnstileSiteKey?: string;
   mortgages: MortgageRecord[];
   permits: FloridaZipRecord[];
   carriers: CarrierRecord[];
@@ -136,6 +98,9 @@ export function fetchDirectoryFromMongo(forceRefresh = false): Promise<Directory
       if (res.ok) {
         const data = (await res.json()) as DirectoryRecordsResponse;
         if (data && data.source === 'mongodb' && data.dbConnected) {
+          if (typeof data.turnstileSiteKey === 'string' && data.turnstileSiteKey.trim()) {
+            cachedTurnstileSiteKey = data.turnstileSiteKey.trim();
+          }
           return {
             ...data,
             mortgages: Array.isArray(data.mortgages) ? data.mortgages : [],
@@ -154,6 +119,9 @@ export function fetchDirectoryFromMongo(forceRefresh = false): Promise<Directory
       if (remoteRes.ok) {
         const remoteData = (await remoteRes.json()) as DirectoryRecordsResponse;
         if (remoteData && remoteData.source === 'mongodb' && remoteData.dbConnected) {
+          if (typeof remoteData.turnstileSiteKey === 'string' && remoteData.turnstileSiteKey.trim()) {
+            cachedTurnstileSiteKey = remoteData.turnstileSiteKey.trim();
+          }
           return {
             ...remoteData,
             mortgages: Array.isArray(remoteData.mortgages) ? remoteData.mortgages : [],

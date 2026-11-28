@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Lock, X, AlertCircle, ShieldCheck, Loader2, Database } from 'lucide-react';
-import { fetchAuthStatus, loginAdminPasscode, setupAdminPasscode } from '../utils/api';
+import { Lock, X, AlertCircle, ShieldCheck, Loader2 } from 'lucide-react';
+import { loginAdminPasscode } from '../utils/api';
 
 interface AdminLoginModalProps {
   isOpen: boolean;
@@ -10,25 +10,12 @@ interface AdminLoginModalProps {
 
 export function AdminLoginModal({ isOpen, onClose, onSuccess }: AdminLoginModalProps) {
   const [passcode, setPasscode] = useState('');
-  const [confirmPasscode, setConfirmPasscode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
-  const [isCheckingStatus, setIsCheckingStatus] = useState(false);
-  const [isConfigured, setIsConfigured] = useState(true);
-  const [dbConnected, setDbConnected] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
-    setIsCheckingStatus(true);
     setError(null);
-    fetchAuthStatus()
-      .then((status) => {
-        setIsConfigured(status.configured);
-        setDbConnected(status.dbConnected);
-      })
-      .finally(() => {
-        setIsCheckingStatus(false);
-      });
   }, [isOpen]);
 
   useEffect(() => {
@@ -49,30 +36,15 @@ export function AdminLoginModal({ isOpen, onClose, onSuccess }: AdminLoginModalP
     e.preventDefault();
     if (!passcode.trim() || isVerifying) return;
 
-    if (!isConfigured) {
-      if (passcode.trim().length < 4) {
-        setError('Passcode must be at least 4 characters.');
-        return;
-      }
-      if (passcode.trim() !== confirmPasscode.trim()) {
-        setError('Passcodes do not match.');
-        return;
-      }
-    }
-
     setIsVerifying(true);
     setError(null);
 
-    const result = isConfigured
-      ? await loginAdminPasscode(passcode.trim())
-      : await setupAdminPasscode(passcode.trim());
-
+    const result = await loginAdminPasscode(passcode.trim());
     setIsVerifying(false);
 
     if (result.token) {
       setError(null);
       setPasscode('');
-      setConfirmPasscode('');
       onSuccess();
       onClose();
     } else {
@@ -91,14 +63,13 @@ export function AdminLoginModal({ isOpen, onClose, onSuccess }: AdminLoginModalP
       }}
     >
       <div className="relative bg-white border border-[#a8b3c0] rounded-[8px] w-full max-w-sm shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150 text-[#222]">
-        {/* Modal Header Bar with Nested Close Button */}
         <div className="qq-modal-header px-4 py-2.5 flex items-center justify-between text-white shadow-xs shrink-0 select-none">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-6 h-6 rounded-[3px] bg-white/20 border border-white/30 flex items-center justify-center text-white shrink-0 shadow-2xs">
               <Lock className="w-3.5 h-3.5 text-white" />
             </div>
             <h3 id="admin-login-title" className="text-sm font-bold text-white tracking-wide truncate">
-              {isConfigured ? 'Admin Authentication' : 'First-Run Admin Setup'}
+              Admin Authentication
             </h3>
           </div>
           <button
@@ -112,79 +83,41 @@ export function AdminLoginModal({ isOpen, onClose, onSuccess }: AdminLoginModalP
           </button>
         </div>
 
-        {/* Modal Form */}
         <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4 text-xs bg-[#fbfcfd]">
           <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#e2e8f0]">
             <p className="text-neutral-600 text-xs leading-relaxed">
-              {isConfigured
-                ? 'Enter your administrative passcode to unlock secure directory management.'
-                : 'Claim your initial Admin passcode for secure administration access.'}
+              Enter your administrative passcode to unlock secure directory management.
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1.5 rounded-[3px] border bg-[#f4f6f8] border-[#d0d7de] text-[#333]">
-            <Database className={`w-3.5 h-3.5 ${dbConnected ? 'text-emerald-600' : 'text-amber-600'}`} />
-            <span>
-              {dbConnected
-                ? 'Secure Cloud Connected'
-                : 'Configure database connection for cloud sync'}
-            </span>
+          <div className="space-y-3">
+            <div>
+              <label className="block text-neutral-800 font-bold mb-1">
+                Admin Passcode / PIN
+              </label>
+              <input
+                type="password"
+                autoFocus
+                disabled={isVerifying}
+                value={passcode}
+                onChange={(e) => {
+                  setPasscode(e.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder="Enter passcode..."
+                className={`app-input w-full font-mono text-sm py-2 px-3 tracking-widest ${
+                  error ? 'border-rose-500 bg-rose-50/50' : ''
+                }`}
+              />
+            </div>
+
+            {error && (
+              <p className="text-rose-600 mt-1.5 flex items-center gap-1 font-semibold text-[11px]">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{error}</span>
+              </p>
+            )}
           </div>
-
-          {isCheckingStatus ? (
-            <div className="py-4 flex items-center justify-center gap-2 text-neutral-500">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Checking security configuration...</span>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div>
-                <label className="block text-neutral-800 font-bold mb-1">
-                  {isConfigured ? 'Admin Passcode / PIN' : 'Create Admin Passcode'}
-                </label>
-                <input
-                  type="password"
-                  autoFocus
-                  disabled={isVerifying}
-                  value={passcode}
-                  onChange={(e) => {
-                    setPasscode(e.target.value);
-                    if (error) setError(null);
-                  }}
-                  placeholder={isConfigured ? 'Enter passcode...' : 'Choose a passcode (4+ chars)...'}
-                  className={`app-input w-full font-mono text-sm py-2 px-3 tracking-widest ${
-                    error ? 'border-rose-500 bg-rose-50/50' : ''
-                  }`}
-                />
-              </div>
-
-              {!isConfigured && (
-                <div>
-                  <label className="block text-neutral-800 font-bold mb-1">
-                    Confirm Admin Passcode
-                  </label>
-                  <input
-                    type="password"
-                    disabled={isVerifying}
-                    value={confirmPasscode}
-                    onChange={(e) => {
-                      setConfirmPasscode(e.target.value);
-                      if (error) setError(null);
-                    }}
-                    placeholder="Re-enter passcode..."
-                    className="app-input w-full font-mono text-sm py-2 px-3 tracking-widest"
-                  />
-                </div>
-              )}
-
-              {error && (
-                <p className="text-rose-600 mt-1.5 flex items-center gap-1 font-semibold text-[11px]">
-                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                  <span>{error}</span>
-                </p>
-              )}
-            </div>
-          )}
 
           <div className="pt-2 border-t border-[#e2e8f0] flex items-center justify-end gap-2">
             <button
@@ -196,9 +129,9 @@ export function AdminLoginModal({ isOpen, onClose, onSuccess }: AdminLoginModalP
             </button>
             <button
               type="submit"
-              disabled={isVerifying || isCheckingStatus || !passcode.trim()}
+              disabled={isVerifying || !passcode.trim()}
               className={`qq-btn-green py-1.5 px-4 text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                isVerifying || isCheckingStatus || !passcode.trim() ? 'opacity-50 cursor-not-allowed' : ''
+                isVerifying || !passcode.trim() ? 'opacity-50 cursor-not-allowed' : ''
               }`}
             >
               {isVerifying ? (
@@ -209,7 +142,7 @@ export function AdminLoginModal({ isOpen, onClose, onSuccess }: AdminLoginModalP
               ) : (
                 <>
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>{isConfigured ? 'Unlock Admin' : 'Claim & Unlock Admin'}</span>
+                  <span>Unlock Admin</span>
                 </>
               )}
             </button>
@@ -219,4 +152,5 @@ export function AdminLoginModal({ isOpen, onClose, onSuccess }: AdminLoginModalP
     </div>
   );
 }
+
 

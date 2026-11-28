@@ -105,22 +105,6 @@ export function buildCleanPath(state: UrlShareState): string {
 }
 
 /**
- * Builds a hash string for legacy fallback
- */
-export function buildUrlHash(state: UrlShareState): string {
-  const params = new URLSearchParams();
-  if (state.tab) params.set('tab', state.tab);
-  if (state.id) params.set('id', state.id);
-  if (state.view) params.set('view', state.view);
-  if (state.q && state.q.trim()) params.set('q', state.q.trim());
-  if (state.county && state.county.trim()) params.set('county', state.county.trim());
-  if (state.lang) params.set('lang', state.lang);
-
-  const qs = params.toString();
-  return qs ? `#${qs}` : '';
-}
-
-/**
  * Generates a full shareable clean URL
  */
 export function getShareableUrl(state: UrlShareState): string {
