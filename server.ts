@@ -343,7 +343,7 @@ async function startServer() {
       configured,
       dbConnected: Boolean(db),
       dbName: DB_NAME,
-      ...(turnstileSiteKey ? { turnstileSiteKey } : {})
+      turnstileSiteKey
     });
   });
 

@@ -540,11 +540,15 @@ export default {
         let dbClaimed = false;
         let dbConnected = false;
         if (uri) {
-          await withDb(async (db) => {
-            dbConnected = true;
-            const doc = await db.collection('meta').findOne({ _id: 'admin_auth' as unknown as any });
-            dbClaimed = Boolean(doc && doc.hash && doc.salt);
-          });
+          try {
+            await withDb(async (db) => {
+              dbConnected = true;
+              const doc = await db.collection('meta').findOne({ _id: 'admin_auth' as unknown as any });
+              dbClaimed = Boolean(doc && doc.hash && doc.salt);
+            });
+          } catch {
+            dbConnected = false;
+          }
         }
         const turnstileSiteKey = (
           env.TURNSTILE_SITE_KEY ||
@@ -555,7 +559,7 @@ export default {
           configured: Boolean(envPass || dbClaimed),
           dbConnected,
           dbName,
-          ...(turnstileSiteKey ? { turnstileSiteKey } : {})
+          turnstileSiteKey
         });
       }
 
